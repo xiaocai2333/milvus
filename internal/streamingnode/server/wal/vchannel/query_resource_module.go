@@ -181,6 +181,10 @@ func (m *VChannelRecoveryModule) initializeDataViewRetentionLocked() {
 	if m.summaryManager == nil {
 		return
 	}
+	if m.vchannelView != nil && m.vchannelView.IsSplitRetired() {
+		m.releaseSplitQueryRetentionLocked()
+		return
+	}
 	var origin uint64
 	if m.vchannelView != nil {
 		origin = m.vchannelView.AssignmentMeta().GetCreateCollectionTimeTick()
