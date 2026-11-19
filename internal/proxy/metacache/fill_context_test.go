@@ -2,6 +2,7 @@ package metacache
 
 import (
 	"context"
+	"math"
 	"runtime"
 	"testing"
 	"testing/synctest"
@@ -133,15 +134,15 @@ func TestMetaCacheFillTimeoutReleasesBlockedInvalidation(t *testing.T) {
 				case <-time.After(time.Minute):
 					t.Fatal("fill did not reach RPC")
 				}
-				if cache.fillMu.TryLock() {
+				if cache.fillMu.TryAcquire(math.MaxInt64) {
 					cache.fillMu.Unlock()
 					t.Fatal("fill released its read lock while the RPC was parked")
 				}
 				close(startInvalidation)
 				// The parked fill holds a read lock. A second reader can only
 				// be turned away once the invalidation writer is queued.
-				for cache.fillMu.TryRLock() {
-					cache.fillMu.RUnlock()
+				for cache.fillMu.TryAcquire(1) {
+					cache.fillMu.Release(1)
 					select {
 					case <-invalidated:
 						t.Fatal("invalidation bypassed the parked fill")
