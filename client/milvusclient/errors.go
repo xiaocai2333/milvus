@@ -29,6 +29,7 @@ var (
 	ErrCollectionSchemaMismatch             = merr.ErrCollectionSchemaMismatch
 	ErrCollectionPartialUpdateConflict      = merr.ErrCollectionPartialUpdateConflict
 	ErrCollectionConditionalUpsertExecution = merr.ErrCollectionConditionalUpsertExecution
+	ErrCollectionMutationIncomplete         = merr.ErrCollectionMutationIncomplete
 	ErrIndexNotFound                        = merr.ErrIndexNotFound
 )
 

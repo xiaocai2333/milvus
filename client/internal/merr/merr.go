@@ -97,6 +97,7 @@ var (
 	ErrCollectionSchemaMismatch             = newRPCError("collection schema mismatch", 109, commonpb.ErrorCode_SchemaMismatch, false, true)
 	ErrCollectionPartialUpdateConflict      = newRPCError("partial update conflict", 111, commonpb.ErrorCode_UnexpectedError, false, false)
 	ErrCollectionConditionalUpsertExecution = newRPCError("conditional upsert execution failed", 112, commonpb.ErrorCode_UnexpectedError, false, false)
+	ErrCollectionMutationIncomplete         = newRPCError("mutation incomplete", 113, commonpb.ErrorCode_UnexpectedError, false, false)
 	ErrIndexNotFound                        = newRPCError("index not found", 700, commonpb.ErrorCode_IndexNotExist, false, false)
 	ErrParameterInvalid                     = newRPCError("invalid parameter", 1100, commonpb.ErrorCode_IllegalArgument, false, true)
 	ErrParameterMissing                     = newRPCError("missing required parameters", 1101, commonpb.ErrorCode_IllegalArgument, false, true)
