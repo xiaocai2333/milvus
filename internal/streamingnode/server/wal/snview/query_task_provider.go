@@ -32,6 +32,9 @@ func (h *SNQueryViewHandler) AcquireSearchSegmentTasks(
 		return nil, err
 	}
 	defer lease.Release()
+	if mismatch := qviews.LineageMVCCMismatch(lease.Meta.GetLineage(), mvcc); mismatch != "" {
+		return nil, viewerror.NewViewInvalidated("%s", mismatch)
+	}
 	if req.GetSchemaVersion() != lease.Meta.GetSchemaVersion() {
 		return nil, viewerror.NewViewInvalidated("request schema %d does not match QueryView schema %d", req.GetSchemaVersion(), lease.Meta.GetSchemaVersion())
 	}
@@ -54,7 +57,7 @@ func (h *SNQueryViewHandler) AcquireSearchSegmentTasks(
 		mlog.Uint64("transformingTimeTick", mvcc.GetTransformingTimetick()),
 	)
 	queryVisibleTimer := queryVisible.Begin()
-	queryVisibleErr := runtime.WaitMVCCVisible(ctx, mvcc.GetGrowingTimetick(), mvcc.GetTransformingTimetick())
+	queryVisibleErr := WaitQueryMVCCVisible(ctx, runtime, mvcc)
 	queryVisibleTimer.End(queryVisibleErr)
 	if err := queryVisibleErr; err != nil {
 		return nil, err
@@ -101,6 +104,9 @@ func (h *SNQueryViewHandler) AcquireQuerySegmentTasks(
 		return nil, err
 	}
 	defer lease.Release()
+	if mismatch := qviews.LineageMVCCMismatch(lease.Meta.GetLineage(), mvcc); mismatch != "" {
+		return nil, viewerror.NewViewInvalidated("%s", mismatch)
+	}
 	if req.GetSchemaVersion() != lease.Meta.GetSchemaVersion() {
 		return nil, viewerror.NewViewInvalidated("request schema %d does not match QueryView schema %d", req.GetSchemaVersion(), lease.Meta.GetSchemaVersion())
 	}
@@ -123,7 +129,7 @@ func (h *SNQueryViewHandler) AcquireQuerySegmentTasks(
 		mlog.Uint64("transformingTimeTick", mvcc.GetTransformingTimetick()),
 	)
 	queryVisibleTimer := queryVisible.Begin()
-	queryVisibleErr := runtime.WaitMVCCVisible(ctx, mvcc.GetGrowingTimetick(), mvcc.GetTransformingTimetick())
+	queryVisibleErr := WaitQueryMVCCVisible(ctx, runtime, mvcc)
 	queryVisibleTimer.End(queryVisibleErr)
 	if err := queryVisibleErr; err != nil {
 		return nil, err
