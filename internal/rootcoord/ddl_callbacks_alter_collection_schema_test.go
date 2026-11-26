@@ -43,7 +43,6 @@ import (
 	mocktso "github.com/milvus-io/milvus/internal/tso/mocks"
 	"github.com/milvus-io/milvus/internal/util/schemautil"
 	balancercache "github.com/milvus-io/milvus/internal/views/coord/balancer/cache"
-	"github.com/milvus-io/milvus/internal/views/coord/coordview"
 	qvresource "github.com/milvus-io/milvus/internal/views/coord/resource"
 	"github.com/milvus-io/milvus/pkg/v3/common"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
@@ -1481,7 +1480,7 @@ func TestAlterCollectionV2AckCallbackUsesHeaderDroppedFieldIDs(t *testing.T) {
 	previous := qvresource.Resource()
 	qvresource.Init(&qvresource.Resources{
 		BalanceCache: balancercache.New(nil),
-		ShardViews:   &coordview.ShardViewRegistry{},
+		ShardViews:   newSchemaViewRegistry(t),
 	})
 	defer qvresource.Init(previous)
 	mixc := imocks.NewMixCoord(t)

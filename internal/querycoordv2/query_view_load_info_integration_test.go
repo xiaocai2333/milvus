@@ -3,6 +3,7 @@ package querycoordv2
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/bytedance/mockey"
 	"github.com/google/uuid"
@@ -228,4 +229,58 @@ func TestSchemaReadAcrossCollectionReload(t *testing.T) {
 	current := false
 	require.NoError(t, manager.RequestReplicaRetirement(ctx, 3, func() bool { current = true; return false }))
 	require.True(t, current)
+}
+
+func TestLateSchemaPublicationCannotRepublishDroppedCollection(t *testing.T) {
+	registry, err := coordview.RecoverShardViewRegistry(t.Context(), &fakeQueryViewCatalog{}, &handoverSilentSyncer{})
+	require.NoError(t, err)
+	t.Cleanup(registry.Close)
+	const id int64 = 100
+	balances := cache.New(nil)
+	t.Cleanup(balances.Close)
+	balances.PublishLoadConfig(id, &loadmgr.LoadConfig{CollectionID: id, Replicas: []*loadmgr.ReplicaAssignment{{ReplicaID: 10}}}, 1)
+	registry.PublishCollectionSchema(id, 0)
+	store := metacachetest.NewMetaStore()
+	store.PutCollection(&metacache.CollectionInfo{ID: id, State: etcdpb.CollectionState_CollectionCreated, Schema: &schemapb.CollectionSchema{Version: 0}})
+	collections := meta.NewCollectionManager(nil, store)
+	patch := mockey.Mock(broadcast.GetPendingSchemaTarget).Return(nil, nil).Build()
+	defer patch.UnPatch()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	captured, publish := make(chan struct{}), make(chan struct{})
+	read := reconcileSchemaVersionProvider(balances, func(id int64) (*metacache.CollectionInfo, error) {
+		info, err := collections.GetCollectionInfo(id)
+		close(captured)
+		select {
+		case <-publish:
+			return info, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, registry.PublishCollectionSchemaIf)
+	done := make(chan error, 1)
+	go func() {
+		_, err := read(ctx, id)
+		done <- err
+	}()
+	select {
+	case <-captured:
+	case <-ctx.Done():
+		t.Fatal("schema provider did not capture the pre-drop collection")
+	}
+	store.PutCollection(&metacache.CollectionInfo{ID: id, State: etcdpb.CollectionState_CollectionDropping, Schema: &schemapb.CollectionSchema{Version: 0}})
+	balances.PublishLoadConfig(id, nil, 0)
+	require.NoError(t, registry.RequestCollectionRelease(ctx, id))
+	require.NoError(t, registry.RemoveServingGeneration(ctx, id))
+	close(publish)
+	require.NoError(t, <-done)
+
+	// A metadata read from the previous load cannot recreate its schema fence.
+	require.Empty(t, registry.ServingCollectionIDs())
+	_, err = collections.GetCollectionInfo(id)
+	require.ErrorIs(t, err, merr.ErrCollectionNotFound)
+	for _, dropped := range registry.ServingCollectionIDs() {
+		require.NoError(t, registry.RemoveServingGeneration(ctx, dropped))
+	}
+	require.Empty(t, registry.ServingCollectionIDs())
 }

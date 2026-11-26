@@ -118,6 +118,7 @@ func recoverShardViewRegistry(ctx context.Context, catalog queryview.QueryViewCa
 		shards:           shards,
 		stats:            make(map[qviews.ShardID]*ShardStats, len(shards)),
 		collectionShards: make(map[int64]map[qviews.ShardID]struct{}),
+		publishedSchemas: make(map[int64]int32),
 		serving:          make(map[int64]*viewpb.ServingGeneration),
 		nodeShards:       make(map[int64]map[qviews.ShardID]struct{}),
 	}
