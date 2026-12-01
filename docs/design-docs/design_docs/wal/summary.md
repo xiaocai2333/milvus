@@ -1110,8 +1110,11 @@ only to the upper bound. L0 resolves uncertain admission by bounded async reads.
 Summary backlog similarly resolves a partial section's oldest remaining Delete
 with a bounded read in its existing worker. Object I/O never enters Observe.
 
-Remote/QN subscription retention and cross-owner GC fencing remain separate
-follow-up work.
+Retained DataViews bound query replay through the per-channel retention RPC.
+Split target frontiers also remain constrained by durable split pins until the
+source's old views have drained and the required history has been folded into
+target bases.
+Cross-owner physical deletion fencing remains separate follow-up work.
 
 ## 8. Object Listing And Recovery Cost
 
@@ -1227,19 +1230,20 @@ all of those operations constant-time.
 
 ### TODO: Reliable Retention For Query Recovery
 
-Complete the retention protocol before claiming complete historical replay for
-every SN/QN consumer. TransformLog subscriptions currently accept Summary's
-lower bound when their requested start is older; this compatibility behavior
-does not reconstruct skipped Deletes or prove that the skipped interval was empty.
+Complete the cross-owner protocol before claiming complete historical replay
+for every SN/QN consumer. Exact-start split subscriptions reject a missing
+required prefix. They distinguish a recovered channel's empty pre-genesis
+interval from history retired by GC, and preserve the initial replay floor
+across empty-manifest restart. Legacy subscriptions that accept fast-forward
+still do not prove delivery of the skipped interval.
 
-The follow-up must distinguish an initial interval with no Summary history from
-history retired by GC, preserve the required coverage evidence across restart,
-and protect the minimum replay start of retained QueryViews/DataViews, future
-loads, reconnects and local recovery. Requirements must be restored before GC
-starts and released only after the associated view/base state is durably safe.
-Delivery cursors and L0 materialization alone do not prove a query no longer
-needs a Delete. Existing SN retained-segment pins remain active; QN/remote
-consumer retention and cross-owner deletion coordination remain unfinished.
+Recovery restores origin retention before GC starts. Coord supplies each
+channel's oldest retained DataView frontier, including versions protected by
+QueryView references and temporary catalog-deletion tombstones. Durable split
+pins constrain target frontiers until their history is folded; omitted entries
+retain their previous pin. Delivery cursors and L0 materialization alone do not
+release this protection. These boundaries and local reader epochs do not fence
+physical deletions from a previous owner; that protocol remains unfinished.
 
 Validate empty-history restart, upgrade from a version without Summary,
 slow/disconnected consumers, old views, and crashes or term handoff during GC.

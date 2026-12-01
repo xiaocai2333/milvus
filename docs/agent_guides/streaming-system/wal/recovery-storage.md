@@ -90,8 +90,9 @@ checkpoint is persisted by RecoveryStorage, without periodic reporting to
 DataCoord. The Summary reader materializer is retained for
 future Summary-based materialization and is not active simultaneously. QueryView
 query serving itself is already wired; it does not imply that this alternative
-materializer is active. Durable materialized
-metadata still governs Summary GC and tombstone retirement.
+materializer is active. Durable materialization still gates WAL-handle release
+and tombstone publication. Summary GC independently uses retained DataView replay
+frontiers; materialization alone does not release query history.
 
 ## Key Packages
 
@@ -127,5 +128,10 @@ The recovery module installs that origin before serving dependent views. See the
 
 Cache/queue budgets exclude the transient decode/application of a single logical
 entry (which may contain every Delete block of a committed transaction) and engine
-delete indexes. Collection-history retention remains conservative; bounded RAM
-is not evidence that precise distributed Summary GC has been implemented.
+delete indexes. Recovery installs each channel's origin pin before GC starts;
+GC then fetches the oldest retained DataView's per-channel replay frontier.
+Durable split pins constrain target frontiers through adoption and history
+folding. Failed RPCs postpone GC, and omitted channels keep their previous pin.
+The immutable genesis proof is separate from this advancing retention frontier.
+Cross-owner physical deletion fencing remains unfinished; bounded RAM and local
+reader protection do not establish safety across owner handoff.
