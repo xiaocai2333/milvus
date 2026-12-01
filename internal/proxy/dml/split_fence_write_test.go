@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +112,9 @@ func withLineage(pre, post *collectionInfo) (*collectionInfo, *collectionInfo) {
 // lands: the cache serves the routing from before the split until an eviction
 // describes the collection again and RootCoord has applied the split.
 type splitFenceFixture struct {
+	// Concurrent delete batches read and refresh the same routing cache.
+	// Refresh hooks update this state in place and do not re-enter the cache.
+	mu        sync.Mutex
 	pre, post *collectionInfo
 	committed bool
 	// staleRefreshes is how many evictions still describe the routing from
@@ -135,17 +139,23 @@ func newSplitFenceFixture(t *testing.T, pre, post *collectionInfo) *splitFenceFi
 		Return(splitFenceTestCollectionID, nil).Maybe()
 	f.cache.EXPECT().GetCollectionInfo(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(context.Context, string, string, int64) (*collectionInfo, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			if f.infoErr != nil {
 				return nil, f.infoErr
 			}
-			return f.routing(), nil
+			return f.routingLocked(), nil
 		}).Maybe()
 	f.cache.EXPECT().GetPartitionID(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(context.Context, string, string, string) (int64, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			return 200, f.partitionErr
 		}).Maybe()
 	f.cache.EXPECT().RefreshCollectionByID(mock.Anything, splitFenceTestCollectionID).
 		Run(func(context.Context, int64) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			f.evictions++
 			if f.evictions > f.staleRefreshes {
 				f.committed = true
@@ -158,6 +168,12 @@ func newSplitFenceFixture(t *testing.T, pre, post *collectionInfo) *splitFenceFi
 }
 
 func (f *splitFenceFixture) routing() *collectionInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.routingLocked()
+}
+
+func (f *splitFenceFixture) routingLocked() *collectionInfo {
 	if f.committed {
 		return f.post
 	}
@@ -166,8 +182,10 @@ func (f *splitFenceFixture) routing() *collectionInfo {
 
 func (f *splitFenceFixture) chMgr() channelmgr.ChannelsMgr {
 	return channelmgr.NewChannelsMgr(func(typeutil.UniqueID) (channelmgr.ChannelInfo, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.channelReads++
-		info := f.routing()
+		info := f.routingLocked()
 		return channelmgr.ChannelInfo{VChans: info.VChannels, PChans: info.PChannels}, nil
 	})
 }
@@ -237,6 +255,10 @@ func (f *splitFenceFixture) upsertTask(t *testing.T, insertPKs, deletePKs []int6
 // already refused its bodies.
 type splitFenceTestWAL struct {
 	streaming.WALAccesser
+	// Scheduler workers append concurrently. Keep each fake append's tick,
+	// row effects and idempotency result in one critical section. Setup, final
+	// assertions and single-request refresh hooks run outside concurrent appends.
+	mu      sync.Mutex
 	fenced  map[string]struct{}
 	failing map[string]error
 	batches [][]streamingmessage.MutableMessage
@@ -292,6 +314,8 @@ func (w *splitFenceTestWAL) AppendMessages(ctx context.Context, msgs ...streamin
 }
 
 func (w *splitFenceTestWAL) AppendMessagesWithOptions(_ context.Context, msgs []streamingmessage.MutableMessage, opts ...streaming.AppendOption) streaming.AppendResponses {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	txnKey := ""
 	if len(opts) > 0 {
 		txnKey = opts[0].IdempotencyKey
@@ -1022,10 +1046,12 @@ func TestDeleteByExpressionSettlesEachBatchPerMessage(t *testing.T) {
 	plan, err := planparserv2.CreateRetrievePlan(schema.SchemaHelper, expr, nil)
 	require.NoError(t, err)
 
-	batches := [][]int64{seqPKs(8), {9, 10, 11, 12, 13, 14, 15, 16}}
-	var pks []int64
-	for _, batch := range batches {
-		pks = append(pks, batch...)
+	// Keep several scheduler workers active against the same WAL and cache.
+	const batchSize = 8
+	batches := make([][]int64, 8)
+	pks := seqPKs(len(batches) * batchSize)
+	for i := range batches {
+		batches[i] = pks[i*batchSize : (i+1)*batchSize]
 	}
 	qn := mocks.NewMockQueryNodeClient(t)
 	qn.EXPECT().QueryStream(mock.Anything, mock.Anything).Call.Return(
@@ -1064,6 +1090,7 @@ func TestDeleteByExpressionSettlesEachBatchPerMessage(t *testing.T) {
 	require.NoError(t, dr.Run(ctx))
 
 	assert.EqualValues(t, len(pks), dr.result.DeleteCnt, "each tombstone is counted once")
+	assert.Equal(t, wal.tick, dr.sessionTS.Load(), "the runner retains the latest tick across concurrent batches")
 	assertTombstonesLandedOnTheirOwner(t, wal, post, pks)
 	// Every batch committed its sibling tombstones in its first append; none is
 	// ever re-sent there, and nothing goes back to the fenced source.
