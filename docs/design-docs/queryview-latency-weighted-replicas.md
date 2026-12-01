@@ -33,6 +33,23 @@ effective, at the cost of buffering results instead of streaming their reduction
 With both features disabled, the existing streaming configuration takes effect.
 Requery using retained plans keeps its existing path.
 
+Reads with a whole-serving-generation planning barrier use serial replica
+selection for every shard in that request. This includes split sources and
+targets, their ordinary siblings, and published generations identified by a
+shard-set epoch or load version without lineage. This request scope continues
+after the split source retires. These reads currently obtain neither adaptive
+latency feedback nor speculative worker failover; ordinary requests retain
+their configured latency weighting and hedging. The shared client configuration
+is unchanged. If adaptive settings select Batch at the legacy entry point,
+the barrier request also stays on Batch.
+
+Each logical shard contributes exactly one accepted plan to the request barrier.
+A failed Phase 1 may try another replica before admission. Once admitted,
+execution errors, including overload and two-stage filter failures, end that
+request attempt without replacing one shard's plan. The outer operation owns
+any whole-request retry and discards all partial results. This does not add
+overload to the whole-request retry classification.
+
 ## Selection and feedback
 
 When `proxy.replicaSelectionPolicy` is `latency_weighted`, a proxy records
@@ -235,3 +252,10 @@ Search streams currently have no shard-local receive-phase restart: some child
 streams may already have published results. Their receive-phase overload is
 returned to the caller. Setup-phase failover and the adaptive batch path retain
 their existing bounded retry behavior.
+
+For a request carrying the whole-generation planning barrier, stream setup
+errors and receive errors are terminal for the admitted shard plan. A receive
+failure cannot reopen the shard even before its first output chunk. Hybrid
+streams retain their existing lack of receive-phase restart. Requery bound to
+retained Search plans stays on Batch and preserves exact versions, MVCC and
+segment selections, regardless of adaptive or streaming configuration.

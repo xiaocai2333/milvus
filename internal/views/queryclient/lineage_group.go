@@ -162,9 +162,9 @@ func (b *requestPlanningBarrier) arriveAndWait(ctx context.Context) error {
 //     with B and each target's transform frontier at B: the holders of S's
 //     rows apply the targets' deletes through those ticks and read at B.
 //
-// S starts as soon as every target has planned once. Any plan a target
-// obtains for B is a frontier at B, so a target that later replans does not
-// invalidate what S was given.
+// S starts as soon as every target notifies its accepted plan, before the
+// targets wait at the request barrier. Execution cannot replace an admitted
+// target plan without starting a new whole-request attempt.
 func (s *shardViewQueryClient) runLineageGroup(ctx context.Context, shards []resolver.Shard, group lineageGroup, request requestReadPoint, run runShard) error {
 	readPoint, err := s.lineageReadPoint(ctx, shards, group, request)
 	if err != nil {

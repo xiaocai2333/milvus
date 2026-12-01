@@ -173,7 +173,7 @@ type ShardSearchRequest struct {
 	retryErrors     []error
 	setupCtx        context.Context          // Cancels initial shard setup if another vchannel fails.
 	registerCancel  func(context.CancelFunc) // Registers worker cancellation during initial setup only.
-	// OnPlan, when set, observes every plan Phase 1 returns for this shard.
+	// OnPlan observes each accepted Phase 1 plan before execution.
 	OnPlan     func(*viewpb.QueryPlan)
 	awaitPlans func(context.Context) error
 }
@@ -189,7 +189,7 @@ type ShardQueryRequest struct {
 	retryErrors    []error
 	setupCtx       context.Context          // Cancels initial shard setup if another vchannel fails.
 	registerCancel func(context.CancelFunc) // Registers worker cancellation during initial setup only.
-	// OnPlan, when set, observes every plan Phase 1 returns for this shard.
+	// OnPlan observes each accepted Phase 1 plan before execution.
 	OnPlan     func(*viewpb.QueryPlan)
 	awaitPlans func(context.Context) error
 }
@@ -198,7 +198,9 @@ type ShardQueryRequest struct {
 // Replica resolution is handled internally. Results are fed into the provided reducer.
 // Returns the ShardPlan for potential requery.
 func (s *shardViewQueryClient) Search(ctx context.Context, req *ShardSearchRequest) (*ShardPlan, error) {
-	if cfg := s.replicaSelectionConfig(); cfg.LatencyWeighted || cfg.HedgeEnabled {
+	// The request barrier admits one plan per logical shard. Adaptive attempts
+	// select their winner after execution and cannot independently join it.
+	if cfg := s.replicaSelectionConfig(); req.awaitPlans == nil && (cfg.LatencyWeighted || cfg.HedgeEnabled) {
 		return s.searchWithReplicaSelection(ctx, req, cfg)
 	}
 	var stage twoStageSearch
@@ -462,7 +464,7 @@ func (s *shardViewQueryClient) SearchStreams(
 // Replica resolution is handled internally. Results are fed into the provided reducer.
 // Returns the ShardPlan for potential requery.
 func (s *shardViewQueryClient) Query(ctx context.Context, req *ShardQueryRequest) (*ShardPlan, error) {
-	if cfg := s.replicaSelectionConfig(); cfg.LatencyWeighted || cfg.HedgeEnabled {
+	if cfg := s.replicaSelectionConfig(); req.awaitPlans == nil && (cfg.LatencyWeighted || cfg.HedgeEnabled) {
 		return s.queryWithReplicaSelection(ctx, req, cfg)
 	}
 	return s.executeShard(ctx, req.VChannel, &shardExecParams{
@@ -638,7 +640,7 @@ type shardExecParams struct {
 	retryErrors      []error                   // Worker failures from previous whole-Proxy attempts.
 	retryState       *shardRetryState          // Streaming keeps setup and receive retries in one budget.
 	cancelStreams    func()                    // Cancels worker opens in a failed streaming attempt.
-	// observePlan sees every plan Phase 1 returns, before any dispatch.
+	// observePlan sees each accepted Phase 1 plan, before any dispatch.
 	observePlan func(*viewpb.QueryPlan)
 	// awaitPlans gates all execution, including two-stage preparation, on the
 	// complete request's accepted plans. It is called at most once per shard.
@@ -886,6 +888,8 @@ func (s *shardViewQueryClient) executeShard(
 		}
 		fanoutTimer.End(err)
 		if err != nil {
+			// Replacing an admitted plan requires a new whole-request attempt,
+			// including when execution or two-stage preparation was overloaded.
 			if params.awaitPlans != nil {
 				return nil, err
 			}
