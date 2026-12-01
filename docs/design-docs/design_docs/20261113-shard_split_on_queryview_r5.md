@@ -259,7 +259,11 @@ SN 恢复、变更所有者及 Summary GC 必须在接受可能依赖历史的 v
 
 节点重启丢失内存缓存和应用游标后，可从段的持久基线重新重放。应用要求幂等；不能仅凭进程内“已应用”游标释放持久历史。
 
-有界缓存只限制额外日志缓冲/队列，不保证整个引擎总内存恒定。段内删除索引、持久历史容量及重放时长仍随实际工作量变化。现有保守保留整个 collection 历史的实现，不等于本方案的精确 GC 已完成。
+Summary GC 复用 DataView 的历史保留协议：恢复时先安装每条 channel 的 origin pin，每轮 GC 再向 Coord 获取最老仍被保留的 DataView 中各 shard 的重放起点。split Store 的持久 pin 通过 PendingTransformProjector 限制目标的起点，接管为 g2 后也继续生效，直到旧 g1 退出且固定边界内的删除完成物化和基线折叠。pin 释放并推进最新 DataView 后，仍被引用的旧 DataView 以及尚未完成 catalog 删除的临时 tombstone 继续限制 GC。跨 PChannel 时按目标 channel 所属 PChannel 返回对应起点；RPC 失败推迟本轮 GC，遗漏 channel 保留已有 pin。
+
+不可变 genesis 是“此前不存在该目标流”的证明，不能替代随 DataView 推进的保留起点。严格重放仍拒绝 genesis 之后已被 GC 的必要前缀。本地 Summary reader epoch 保护正在读取的对象；上游跨 owner 的物理删除 fencing 仍未完成，本次不能据此宣称 owner 交接期间的分布式 GC 安全已全部验证。
+
+有界缓存只限制额外日志缓冲/队列，不保证整个引擎总内存恒定。段内删除索引、持久历史容量及重放时长仍随实际工作量变化；物理 GC 还受字节、历史年龄、幂等记录及读者保护约束。
 
 ## 10. 源清洗
 
