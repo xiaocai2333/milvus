@@ -120,7 +120,7 @@ func newSplitSourceMeta() *streamingpb.VChannelMeta {
 func TestSplitShardGenesisCreatesTheVChannelModule(t *testing.T) {
 	manager := newSplitTestManager(t, "p1", nil)
 	var pinned []uint64
-	patch := mockey.Mock((*walsummary.Manager).SetQueryRetention).To(func(_ *walsummary.Manager, vchannel string, startAfter uint64) {
+	patch := mockey.Mock((*walsummary.Manager).SetDataViewRetention).To(func(_ *walsummary.Manager, vchannel string, startAfter uint64) {
 		if vchannel == splitTarget1 {
 			pinned = append(pinned, startAfter)
 		}
@@ -186,9 +186,11 @@ func TestSplitShardGenesisCreatesTheVChannelModule(t *testing.T) {
 
 	// A second delivery of the same genesis, and a genesis appended again at a
 	// later time tick, both leave the vchannel as it is.
+	pinsBeforeReplay := len(pinned)
 	observeOnManager(manager, newSplitShardCopy(splitTarget1, splitTaskID, 300))
 	observeOnManager(manager, newSplitShardCopy(splitTarget1, splitTaskID, 400))
 	require.True(t, proto.Equal(meta, vchannelMetaOf(t, manager, splitTarget1)))
+	require.Len(t, pinned, pinsBeforeReplay, "replayed genesis must not reset refreshed DataView retention")
 	require.Equal(t, uint64(300), pinned[len(pinned)-1])
 }
 
