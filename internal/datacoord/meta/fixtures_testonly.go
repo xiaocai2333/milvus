@@ -341,7 +341,7 @@ func (mm *metaMemoryKV) MultiSaveAndRemove(ctx context.Context, saves map[string
 	defer mm.guardMu.Unlock()
 	for _, pred := range preds {
 		value, err := mm.Load(ctx, pred.Key())
-		if pred.Target() == predicates.PredTargetKeyExistence && errors.Is(err, merr.ErrIoKeyNotFound) {
+		if pred.Target() == predicates.PredTargetKeyNotExist && errors.Is(err, merr.ErrIoKeyNotFound) {
 			continue
 		}
 		if err != nil || !pred.IsTrue(value) {

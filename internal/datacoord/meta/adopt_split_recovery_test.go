@@ -42,18 +42,21 @@ func (m *adoptionPrefixedWalkKV) WalkWithPrefix(ctx context.Context, prefix stri
 	return m.MetaKv.WalkWithPrefix(ctx, prefix, n, func(key, value []byte) error { return fn([]byte("/by-dev/meta/"+string(key)), value) })
 }
 
+func adoptionRecoveryCatalog(catalog *catalogkv.Catalog) *catalogkv.Catalog {
+	return catalogkv.NewCatalog(&adoptionPrefixedWalkKV{MetaKv: catalog.MetaKv}, catalog.ChunkManagerRootPath, "/by-dev/meta")
+}
+
 func TestCommittedAdoptionRecoveryPrecedesProjection(t *testing.T) {
 	ctx := context.Background()
 	original, err := NewMemoryMeta(t)
 	require.NoError(t, err)
 	require.NoError(t, original.AddSegment(ctx, NewSegmentInfo(&datapb.SegmentInfo{ID: 10, CollectionID: 100, PartitionID: 1, InsertChannel: "s", SplitTarget: "t", State: commonpb.SegmentState_Flushed, Level: datapb.SegmentLevel_L1, NumOfRows: 1, Binlogs: []*datapb.FieldBinlog{{FieldID: 100, Binlogs: []*datapb.Binlog{{LogID: 1, EntriesNum: 1}}}}, TransformStartAfterTimetick: 50})))
-	concrete := original.Catalog.(*catalogkv.Catalog)
-	concrete.MetaKv = &adoptionPrefixedWalkKV{MetaKv: concrete.MetaKv}
-	catalog := original.Catalog.(model.SplitAdoptionCatalog)
+	concrete := adoptionRecoveryCatalog(original.Catalog.(*catalogkv.Catalog))
+	catalog := model.SplitAdoptionCatalog(concrete)
 	record, err := catalog.PrepareSplitAdoption(ctx, &model.SplitAdoption{TaskID: 7, CollectionID: 100, Source: "s", Moves: []model.SplitAdoptionMove{{SegmentID: 10, PartitionID: 1, Target: "t", TransformStart: 100, SourceTransformStart: 50}}})
 	require.NoError(t, err)
 	reopen := func() *Meta {
-		return BootMetaWithLoader(t, original.Catalog, 100, func(metastore.DataCoordCatalog, storage.ChunkManager) DomainMetaLoader { return NoDomainMetas })
+		return BootMetaWithLoader(t, concrete, 100, func(metastore.DataCoordCatalog, storage.ChunkManager) DomainMetaLoader { return NoDomainMetas })
 	}
 	before := reopen()
 	require.Equal(t, "s", before.GetSegment(ctx, 10).GetInsertChannel(), "prepared batches are invisible during real MetaStore recovery")

@@ -105,9 +105,8 @@ func TestRecoveredCompactionGroupBlocksSplitAdoptionReservation(t *testing.T) {
 
 	// Exercise the real catalog/startup loader, including reconstruction of the
 	// durable parent index. The reservation flag itself is deliberately transient.
-	concrete := original.Catalog.(*catalogkv.Catalog)
-	concrete.MetaKv = &adoptionPrefixedWalkKV{MetaKv: concrete.MetaKv}
-	recovered := BootMetaWithLoader(t, original.Catalog, 100, func(metastore.DataCoordCatalog, storage.ChunkManager) DomainMetaLoader { return NoDomainMetas })
+	concrete := adoptionRecoveryCatalog(original.Catalog.(*catalogkv.Catalog))
+	recovered := BootMetaWithLoader(t, concrete, 100, func(metastore.DataCoordCatalog, storage.ChunkManager) DomainMetaLoader { return NoDomainMetas })
 	require.False(t, recovered.GetSegment(ctx, 10).IsCompacting)
 	require.True(t, recovered.HasReferencedSegment(ctx, 100, 10))
 	unlock, err := recovered.ProtectSplitAdoptionInputs([]split.AdoptionMove{{SegmentID: 10, PartitionID: 1, Target: "t", TransformStart: 100}})
@@ -256,9 +255,8 @@ func TestSplitAdoptionAtomicPublicationAndManifestWriter(t *testing.T) {
 	waitDone(t, adoptionDone, "adoption")
 	waitDone(t, manifestDone, "manifest publication")
 	require.NoError(t, m.FinishSplitAdoption(ctx, record))
-	concrete := m.Catalog.(*catalogkv.Catalog)
-	concrete.MetaKv = &adoptionPrefixedWalkKV{MetaKv: concrete.MetaKv}
-	recovered := BootMetaWithLoader(t, m.Catalog, 100, func(metastore.DataCoordCatalog, storage.ChunkManager) DomainMetaLoader { return NoDomainMetas })
+	concrete := adoptionRecoveryCatalog(m.Catalog.(*catalogkv.Catalog))
+	recovered := BootMetaWithLoader(t, concrete, 100, func(metastore.DataCoordCatalog, storage.ChunkManager) DomainMetaLoader { return NoDomainMetas })
 	for _, metadata := range []*Meta{m, recovered} {
 		for _, id := range []int64{10, 20} {
 			segment := metadata.GetSegment(ctx, id)

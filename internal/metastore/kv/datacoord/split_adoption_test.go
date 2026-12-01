@@ -85,7 +85,7 @@ func (m *adoptionKV) MultiSave(ctx context.Context, values map[string]string) er
 func (m *adoptionKV) MultiSaveAndRemove(ctx context.Context, values map[string]string, remove []string, preds ...predicates.Predicate) error {
 	for _, pred := range preds {
 		value, exists := m.values[pred.Key()]
-		if pred.Target() == predicates.PredTargetKeyExistence && !exists {
+		if pred.Target() == predicates.PredTargetKeyNotExist && !exists {
 			continue
 		}
 		if !exists || !pred.IsTrue(value) {

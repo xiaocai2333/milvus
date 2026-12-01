@@ -31,6 +31,7 @@ import (
 	"github.com/milvus-io/milvus/pkg/v3/kv/predicates"
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/viewpb"
+	"github.com/milvus-io/milvus/pkg/v3/util/merr"
 )
 
 func TestAtomicAdoptionRejectsOversizedTxnBeforeWriting(t *testing.T) {
@@ -146,4 +147,37 @@ func TestPagedDataViewUnconditionalUpdateKeepsSmallPublication(t *testing.T) {
 			require.True(t, proto.Equal(view, views[0]))
 		})
 	}
+}
+
+func TestPagedDataViewPrepareFailureKeepsPublicationInvisible(t *testing.T) {
+	view := &viewpb.DataViewOfCollection{
+		CollectionId: 10, ShardSetEpoch: 2, DataVersion: &viewpb.DataVersion{CompactVersion: 1},
+		Shards: []*viewpb.DataViewOfShard{{Vchannel: strings.Repeat("s", metadataPageBytes+1)}},
+	}
+	catalog, recorded, store := newRecordingCatalogWith(t, 2)
+	failure := merr.WrapErrServiceUnavailableMsg("page preparation interrupted")
+	pageCalls := 0
+	store.EXPECT().Save(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, key, value string) error {
+			pageCalls++
+			if pageCalls == 2 {
+				return failure
+			}
+			recorded.apply("Save", map[string]string{key: value}, nil)
+			return nil
+		})
+	segment := &datapb.SegmentInfo{ID: 1, CollectionID: 10, PartitionID: 1, State: commonpb.SegmentState_Flushed}
+	actions := []metastore.UpdateAction{metastore.UpdateSegment(segment), metastore.SaveDataView(view)}
+	require.ErrorIs(t, catalog.Update(t.Context(), actions...), failure)
+	views, err := catalog.ListDataViews(t.Context(), 10)
+	require.NoError(t, err)
+	require.Empty(t, views)
+	calls := recorded.recorded()
+	require.Len(t, calls, 1)
+	require.Equal(t, "Save", calls[0].op, "only an unreachable page may have landed")
+	require.NoError(t, catalog.Update(t.Context(), actions...), "retry prepares the same immutable pages")
+	views, err = catalog.ListDataViews(t.Context(), 10)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	require.True(t, proto.Equal(view, views[0]))
 }
