@@ -352,6 +352,22 @@ A desired collection with an unavailable DataView waits/retries; it is not
 treated as released. Removal or update callbacks from a retired manager must
 not erase a new manager with the same key. Reclamation checks instance identity.
 
+A complete DataView can remove a shard while the collection remains loaded.
+Before planning, the controller checks the durable serving publication's epoch,
+complete membership and lineage once for each affected collection with absent
+resident shards. Only a matching publication makes those concrete channel names
+eligible for the existing release action, with serving-lease preemption. Physical
+DataVersion and segment changes within the published identity do not delay release.
+Scoped events check only their dirty shard keys through the DataView's index;
+they do not enumerate unrelated resident shards. The periodic scan supplies all
+resident keys, including shards outside a preceding local event's scope.
+The check reads logical publication state in the Registry, not upstream placement
+or row accounting. Missing DataView and unpublished membership keep the old shard
+eligible for recovery. The per-pass removal set survives layout input refreshes;
+a newer, unpublished removal cannot inherit an earlier publication's proof.
+Startup and periodic scans repeat the check, including when no query or split
+worker is active, so release intent need not be persisted separately.
+
 After cache publication, notifications coalesce affected keys. An update that
 requires a new plan and arrives while a key is being processed must schedule a
 successor pass. Sources need not trigger expensive optimization for every

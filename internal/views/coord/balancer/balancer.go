@@ -13,6 +13,7 @@ import (
 	"github.com/milvus-io/milvus/internal/views/coord/coordview"
 	"github.com/milvus-io/milvus/internal/views/qviews"
 	"github.com/milvus-io/milvus/pkg/v3/mlog"
+	"github.com/milvus-io/milvus/pkg/v3/proto/viewpb"
 	"github.com/milvus-io/milvus/pkg/v3/util/merr"
 	"github.com/milvus-io/milvus/pkg/v3/util/paramtable"
 	"github.com/milvus-io/milvus/pkg/v3/util/stage"
@@ -303,6 +304,7 @@ func (b *DefaultBalancer) Reconcile(ctx context.Context) (retErr error) {
 	reader.deferOptimization = updating
 	reader.boundedBatch = true
 	reconcileSnapshot.Observe(time.Since(snapshotStartedAt), stage.Success)
+	reader.captureRemovedShards(b.viewRegistry, dirty)
 	dirty, err := b.readSchemaVersions(ctx, reader, dirty)
 	planStartedAt := time.Now()
 	plan := b.policy.Plan(reader, dirty)
@@ -341,6 +343,12 @@ func (b *DefaultBalancer) apply(ctx context.Context, reader *planningContext, pl
 	// submits one ordered shard event; the scheduler still coalesces pending work.
 	for _, shardID := range plan.Releases {
 		mgr := b.viewRegistry.Get(shardID)
+		if reader.removedVChannels[shardID.VChannel] {
+			if mgr != nil {
+				result = errors.CombineErrors(result, mgr.RequestReleaseWithControl(ctx, &viewpb.QueryViewControl{PreemptServingLease: true}))
+			}
+			continue
+		}
 		planned := reader.collectionForShard(shardID)
 		if mgr == nil || planned == nil || planned.DataView() == nil {
 			continue
@@ -385,6 +393,10 @@ func (b *DefaultBalancer) readSchemaVersions(ctx context.Context, reader *planni
 	var result error
 	ready := make([]qviews.ShardID, 0, len(dirty))
 	for _, shard := range dirty {
+		if reader.removedVChannels[shard.VChannel] {
+			ready = append(ready, shard)
+			continue
+		}
 		collection := reader.collectionForShard(shard)
 		if collection == nil || collection.LoadConfig() == nil {
 			ready = append(ready, shard)

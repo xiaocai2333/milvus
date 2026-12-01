@@ -17,7 +17,7 @@ const (
 	// actionNone: nothing to do for this shard in this batch.
 	actionNone actionKind = iota
 
-	// actionRelease drains a removed replica of a loaded collection.
+	// actionRelease drains a removed replica or a shard with published replacement membership.
 	actionRelease
 
 	// actionMust: a new view must be generated (e.g., initial load,
@@ -43,6 +43,9 @@ const (
 //  6. LoadInfoVersion differs            → Must
 //  7. Otherwise                           → MayOptimize
 func classifyShard(snap *planningContext, shardID qviews.ShardID) actionKind {
+	if snap.removedVChannels[shardID.VChannel] {
+		return actionRelease
+	}
 	desired := snap.ConfigForShard(shardID)
 	stats := snap.GetShardStats(shardID)
 	// Full collection release is handled by DDL. Here we only drain a removed replica.

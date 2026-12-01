@@ -309,6 +309,10 @@ prepare 批次写入暂存归属，不覆盖当前生效 InsertChannel。schema�
 
 每个所需 replica 全部 Up 后发布 g2，停止 g1 发放新计划，等待既定失效/引用退出完成。旧 g1 的资源查询以被引用的精确历史 DataView、已提交的段改挂记录及受保留的实际资源验证归属；目标普通 compaction 替换该段后，SN 冷启动仍可重建旧 g1 的 BM25 IDF。
 
+通用 balancer 在完整 DataView 的 shard-set epoch、全部成员和谱系与持久 serving generation 一致后，对其中已不存在的 resident shard 调用 `RequestReleaseWithControl(PreemptServingLease=true)`。不能仅因 DataView 暂时缺失，或 S 已从尚未发布的目标 DataView 消失就触发释放。S 的全部旧 View 复用现有 Down/Dropping/Dropped 状态机：停止新计划准入，等待既有执行引用退出，完成 View 的持久删除后释放 DataView 引用；最后一张 View 删除后回收 manager、统计和反向索引，之后按已有引用条件进行 GC。
+
+这项检查同时位于启动及周期调度路径，重启后即使没有新查询、split task 已结束，也能重建释放意图；迟到调度创建的空 manager 也能收敛清理。无需另存 release 标记，也不增加 split 专用清理状态机。同一已发布逻辑身份内的物理 DataVersion/segment 更新不阻塞释放。
+
 ### 11.6 当前实现及优化边界
 
 当前 `Meta.AdoptSplit` 已在持久提交后一次发布更新后的内存 SegmentInfo。常规读取直接取得一致的有效归属，后台规范化按段加锁，写入当前有效元数据，保护期间发生的 manifest 更新。恢复先在 Catalog 层还原已提交归属，再开放调度和查询。[内存发布和规范化](https://github.com/milvus-io/milvus/blob/1bad020dc76f/internal/datacoord/meta/adopt_split.go)

@@ -21,7 +21,8 @@ type BalancePolicy interface {
 
 // BalancePlan is the complete set of actions to execute for one reconcile
 // batch. The Balancer applies Prepares (via AddPreparing) and Releases (via
-// RequestReplicaRetirement) in an unspecified order; both are idempotent operations on
+// RequestReplicaRetirement or RequestReleaseWithControl) in an unspecified order;
+// both are idempotent operations on
 // the per-shard ShardViewManager.
 //
 // A shard listed in neither Prepares nor Releases is implicitly a no-op for
@@ -35,6 +36,6 @@ type BalancePlan struct {
 	// The value is the builder the Balancer passes to AddPreparing.
 	Prepares map[qviews.ShardID]*qviews.QueryViewAtCoordBuilder
 
-	// Releases lists shards of replicas removed from a loaded collection.
+	// Releases lists removed replicas and shards with published replacement membership.
 	Releases []qviews.ShardID
 }

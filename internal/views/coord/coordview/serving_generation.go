@@ -5,10 +5,30 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/milvus-io/milvus/internal/views/coord/balancer/api"
 	"github.com/milvus-io/milvus/internal/views/qviews"
 	"github.com/milvus-io/milvus/pkg/v3/proto/viewpb"
 	"github.com/milvus-io/milvus/pkg/v3/util/merr"
 )
+
+// IsShardSetPublished checks the complete logical membership against the durable
+// serving publication. Physical DataView versions and segments may keep moving
+// within that identity and do not affect whether an absent shard can retire.
+func (r *ShardViewRegistry) IsShardSetPublished(data *api.CollectionDataView) bool {
+	r.servingMu.Lock()
+	defer r.servingMu.Unlock()
+	current := r.serving[data.CollectionID]
+	if current == nil || current.GetShardSetEpoch() != data.ShardSetEpoch || len(current.GetShards()) != len(data.Shards) {
+		return false
+	}
+	for _, shard := range current.GetShards() {
+		desired := data.Shard(shard.GetVchannel())
+		if desired == nil || !proto.Equal(desired.Lineage, shard.GetLineage()) {
+			return false
+		}
+	}
+	return true
+}
 
 // ResolveServingGeneration publishes one complete read identity only when every
 // replica serves its exact load, public read schema, shard set and lineage.

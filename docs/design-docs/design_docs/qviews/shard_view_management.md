@@ -446,6 +446,16 @@ deadline; existing bare/marked `ErrDelay` callers retain the 100 ms default.
 
 Cleanup continues asynchronously through reliable node callbacks.
 
+The balancer also requests release for a resident shard removed from a complete
+DataView, once its shard-set epoch, full membership and lineage match the durable
+serving publication. This release uses `PreemptServingLease` to close old-plan
+admission; acquired execution references still drain through the existing node
+lifecycle. An unavailable DataView or an unpublished replacement is not removal.
+Periodic reconciliation re-establishes this release intent after recovery and
+cleans up empty managers recreated by a late stale preparation. No persisted
+release flag or split-specific teardown state machine is needed. Every old view,
+including failed and preparing views, participates in the same release.
+
 ## 5. Recovery and Shutdown
 
 During recovery, persisted views are grouped by `ShardID` and reconstructed as

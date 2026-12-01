@@ -38,15 +38,16 @@ type planningContext struct {
 	priorityNow         time.Time
 	recovery            *publishedRecoveryBase
 	balancercache.Reader
-	schemaVersions map[int64]int32
-	collections    map[int64]*balancercache.CollectionEntry
-	nodeEntries    map[int64]*balancercache.NodeEntry
-	nodes          map[int64]*BalanceNode
-	groups         map[string][]int64
-	groupEntries   map[string]*balancercache.ResourceGroupEntry
-	config         *BalanceConfig
-	targets        map[int64][]int64
-	replicaDelta   map[int64]map[int64]int64
+	removedVChannels map[string]bool
+	schemaVersions   map[int64]int32
+	collections      map[int64]*balancercache.CollectionEntry
+	nodeEntries      map[int64]*balancercache.NodeEntry
+	nodes            map[int64]*BalanceNode
+	groups           map[string][]int64
+	groupEntries     map[string]*balancercache.ResourceGroupEntry
+	config           *BalanceConfig
+	targets          map[int64][]int64
+	replicaDelta     map[int64]map[int64]int64
 }
 
 func newPlanningContext(reader balancercache.Reader) *planningContext {
@@ -126,6 +127,9 @@ func collectionForShard(reader balancercache.Reader, id qviews.ShardID) *balance
 }
 
 func (p *planningContext) ConfigForShard(id qviews.ShardID) *loadmgr.LoadConfig {
+	if p.removedVChannels[id.VChannel] {
+		return nil
+	}
 	return configForShard(p, id)
 }
 
@@ -134,6 +138,33 @@ func configForShard(reader balancercache.Reader, id qviews.ShardID) *loadmgr.Loa
 		return collection.LoadConfig()
 	}
 	return nil
+}
+
+// Capture concrete removals before planning can refresh collection inputs. A
+// later DataView may already describe the next unpublished split; it must not
+// inherit this publication proof. Removed channel identities are never reused.
+// Scoped events use indexed lookups; periodic scans supply all resident shards.
+func (p *planningContext) captureRemovedShards(registry *coordview.ShardViewRegistry, dirty []qviews.ShardID) {
+	p.removedVChannels = make(map[string]bool)
+	published := make(map[int64]bool)
+	for _, id := range dirty {
+		collection := p.collectionForShard(id)
+		if collection == nil {
+			continue
+		}
+		data := collection.DataView()
+		if data == nil || data.Shard(id.VChannel) != nil {
+			continue
+		}
+		matched, checked := published[collection.ID()]
+		if !checked {
+			matched = registry.IsShardSetPublished(data)
+			published[collection.ID()] = matched
+		}
+		if matched {
+			p.removedVChannels[id.VChannel] = true
+		}
+	}
 }
 
 func (p *planningContext) DataViewForShard(id qviews.ShardID) *ShardDataView {
