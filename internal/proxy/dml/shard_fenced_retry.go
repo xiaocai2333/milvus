@@ -535,7 +535,7 @@ func (f *splitFence) settle(resp streaming.AppendResponses, msgs []message.Mutab
 		if !status.AsStreamingError(err).IsSchemaVersionMismatch() {
 			f.ambiguousAppend = true
 		}
-		if fatal == nil {
+		if fatal == nil || errors.Is(err, merr.ErrServiceWriteOutcomeUnknown) {
 			fatal = err
 		}
 	}
@@ -555,6 +555,7 @@ func (f *splitFence) settle(resp streaming.AppendResponses, msgs []message.Mutab
 		}
 		if err := answer.Error; err != nil {
 			if !isShardRefusal(err) {
+				err = projectStreamingMutationError(err, msg.VChannel())
 				if f.refused() && merr.IsCanceledOrTimeout(err) {
 					err = merr.Wrap(err, "WAL append outcome is unknown")
 				}

@@ -17,7 +17,6 @@ import (
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 	"github.com/milvus-io/milvus/internal/distributed/streaming"
 	"github.com/milvus-io/milvus/internal/util/streamingutil/status"
-	"github.com/milvus-io/milvus/pkg/v3/mq/msgstream"
 	"github.com/milvus-io/milvus/pkg/v3/proto/streamingpb"
 	"github.com/milvus-io/milvus/pkg/v3/streaming/util/message"
 	"github.com/milvus-io/milvus/pkg/v3/util/merr"
@@ -84,7 +83,7 @@ func assertWriteOutcomeUnknownStatus(t *testing.T, st *commonpb.Status) {
 }
 
 func TestMutationTasksReportWriteOutcomeUnknown(t *testing.T) {
-	for _, operation := range []string{"insert", "delete", "upsert", "partial replace", "partial relative"} {
+	for _, operation := range []string{"insert", "delete", "upsert", "upsert delete outcome", "partial replace", "partial relative"} {
 		t.Run(operation, func(t *testing.T) {
 			// Supply an error after the same serialization used by the server.
 			wire, err := proto.Marshal(status.NewTransactionNotFound(42).AsPBError())
@@ -113,23 +112,24 @@ func TestMutationTasksReportWriteOutcomeUnknown(t *testing.T) {
 			var st *commonpb.Status
 			switch operation {
 			case "insert":
-				patch := mockey.Mock(repackInsertDataForStreamingService).Return(newStreamingErrorTestMessages("insert-v1", "insert-v2"), nil).Build()
+				patch := mockey.Mock(repackInsertDataForStreamingService).Return(newStreamingErrorTestMessages("insert-v1", "insert-v2"), [][]int{{0}, {1}}, nil).Build()
 				defer patch.UnPatch()
-				task := &InsertTask{
-					ctx: context.Background(), vChannels: []string{"test-vchannel"},
-					insertMsg: &msgstream.InsertMsg{InsertRequest: &msgpb.InsertRequest{Base: &commonpb.MsgBase{}}},
-					result:    &milvuspb.MutationResult{}, schema: &schemapb.CollectionSchema{},
-				}
+				pre, post := oneShardSplit()
+				task := newSplitFenceFixture(t, pre, post).insertTask([]int64{10, 11})
 				require.NoError(t, task.Execute(context.Background()))
 				st = task.result.Status
 			case "delete":
-				patch := mockey.Mock(repackDeleteMsgByHash).Return(map[uint32][]*msgstream.DeleteMsg{0: {{DeleteRequest: &msgpb.DeleteRequest{CollectionID: 1, NumRows: 1}}}}, int64(1), nil).Build()
-				defer patch.UnPatch()
-				task := &DeleteTask{req: &milvuspb.DeleteRequest{Expr: "id in [1]"}, vChannels: []string{"delete-v1"}}
+				pre, post := oneShardSplit()
+				task := newSplitFenceFixture(t, pre, post).deleteTask([]int64{10})
 				st = merr.Status(task.Execute(context.Background()))
 			default:
-				partial := operation != "upsert"
-				task, msgs, _ := partialUpdateCASTestTask(t, partial, []int64{10}, []int64{10}, []int64{10})
+				partial := operation == "partial replace" || operation == "partial relative"
+				task, msgs, deleteMsgs := partialUpdateCASTestTask(t, partial, []int64{10}, []int64{10}, []int64{10})
+				if operation == "upsert delete outcome" {
+					deleteMsgs = newStreamingErrorTestMessages("delete-outcome-v")
+				} else {
+					deleteMsgs = nil
+				}
 				if partial {
 					preparePartialUpdateCASTestGroups(t, task)
 					msgs, _ = buildPartialUpdateCASTestMessages(t, task.collectionID, partialUpdateCASTestVChannels,
@@ -138,15 +138,45 @@ func TestMutationTasksReportWriteOutcomeUnknown(t *testing.T) {
 				if operation == "partial replace" {
 					task.req.FieldOps[0].Op = schemapb.FieldPartialUpdateOp_REPLACE
 				}
-				insertPatch := mockey.Mock((*UpsertTask).packInsertMessage).Return(msgs, nil).Build()
+				offsets := make([][]int, len(msgs))
+				insertPatch := mockey.Mock((*UpsertTask).packInsertMessage).Return(msgs, offsets, nil).Build()
 				defer insertPatch.UnPatch()
-				deletePatch := mockey.Mock((*UpsertTask).packDeleteMessage).Return(nil, nil).Build()
+				deletePatch := mockey.Mock((*UpsertTask).packDeleteMessage).Return(deleteMsgs, make([][]int, len(deleteMsgs)), nil).Build()
 				defer deletePatch.UnPatch()
 				st = merr.Status(task.Execute(context.Background()))
 			}
 			assertWriteOutcomeUnknownStatus(t, st)
 			require.Contains(t, st.GetReason(), "vchannel="+failedVChannel)
 			require.Equal(t, 1, fakeWAL.appendCalls, "unknown outcomes must not replay the write")
+		})
+	}
+}
+
+func TestSplitSettlementPreservesUnknownOutcomeAndDurableRows(t *testing.T) {
+	for _, missingFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing_first=%t", missingFirst), func(t *testing.T) {
+			responses := appendResponses(nil, status.NewSchemaVersionMismatch("changed"), status.NewShardFenced("fenced-v"), status.NewTransactionNotFound(42))
+			channels := []string{"durable-v", "schema-v", "fenced-v", "unknown-v"}
+			if missingFirst {
+				responses.Responses[1], responses.Responses[3] = responses.Responses[3], responses.Responses[1]
+				channels[1], channels[3] = channels[3], channels[1]
+			}
+			fence := newSplitFence()
+			fence.strict = true
+			pending := newPendingRows(4)
+			err := fence.settle(responses, newStreamingErrorTestMessages(channels...), [][]int{{0}, {1}, {2}, {3}}, pending)
+			assertWriteOutcomeUnknownStatus(t, merr.Status(err))
+			require.Contains(t, err.Error(), "vchannel=unknown-v")
+			require.Equal(t, 1, pending.landed())
+			require.Contains(t, fence.fenced, "fenced-v")
+
+			pre, post := twoShardSplit()
+			task := newSplitFenceFixture(t, pre, post).upsertTask(t, []int64{10}, []int64{10})
+			task.req.PartialUpdate = true
+			task.req.FieldOps = []*schemapb.FieldPartialUpdateOp{{FieldName: "name", Op: schemapb.FieldPartialUpdateOp_ARRAY_APPEND}}
+			err = task.partialUpdateFenceRefusal(t.Context(), responses, newStreamingErrorTestMessages(channels...))
+			assertWriteOutcomeUnknownStatus(t, merr.Status(err))
+			require.False(t, isPartialUpdateCASRetry(err))
 		})
 	}
 }

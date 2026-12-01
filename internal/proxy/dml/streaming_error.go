@@ -1,6 +1,8 @@
 package dml
 
 import (
+	"github.com/cockroachdb/errors"
+
 	"github.com/milvus-io/milvus/internal/distributed/streaming"
 	"github.com/milvus-io/milvus/internal/util/streamingutil/status"
 	"github.com/milvus-io/milvus/pkg/v3/streaming/util/message"
@@ -17,20 +19,29 @@ func unwrapStreamingMutationError(resp streaming.AppendResponses, msgs []message
 		if response.Error == nil {
 			continue
 		}
-		se := status.AsStreamingError(response.Error)
-		if se.IsTxnNotFound() {
-			return merr.Wrapf(merr.ErrServiceWriteOutcomeUnknown, "vchannel=%s", msgs[i].VChannel())
+		err := projectStreamingMutationError(response.Error, msgs[i].VChannel())
+		if errors.Is(err, merr.ErrServiceWriteOutcomeUnknown) {
+			return err
 		}
-		if isPartialUpdateCASRetry(response.Error) {
+		if isPartialUpdateCASRetry(err) {
 			if casErr == nil {
-				casErr = response.Error
+				casErr = err
 			}
 		} else if firstErr == nil {
-			firstErr = response.Error
+			firstErr = err
 		}
 	}
 	if firstErr != nil {
 		return firstErr
 	}
 	return casErr
+}
+
+// projectStreamingMutationError is shared by whole-append projection and
+// per-message settlement, so rerouting preserves the same public error code.
+func projectStreamingMutationError(err error, vchannel string) error {
+	if status.AsStreamingError(err).IsTxnNotFound() {
+		return merr.Wrapf(merr.ErrServiceWriteOutcomeUnknown, "vchannel=%s", vchannel)
+	}
+	return err
 }

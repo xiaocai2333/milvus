@@ -58,7 +58,11 @@ func TestPartialUpdateFencePreservesNonCASOutcome(t *testing.T) {
 						if landed {
 							responses = append(responses, streaming.AppendResponse{AppendResult: &types.AppendResult{TimeTick: 2000}})
 						}
-						err := task.partialUpdateFenceRefusal(context.Background(), streaming.AppendResponses{Responses: responses})
+						channels := []string{splitSource, splitSibling, splitTarget0}
+						if landed {
+							channels = append(channels, splitTarget1)
+						}
+						err := task.partialUpdateFenceRefusal(context.Background(), streaming.AppendResponses{Responses: responses}, newStreamingErrorTestMessages(channels...))
 						if relative && landed {
 							require.ErrorIs(t, err, merr.ErrCollectionPartialUpdateConflict)
 							require.EqualValues(t, 111, merr.Status(err).GetCode())

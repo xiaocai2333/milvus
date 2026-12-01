@@ -45,9 +45,12 @@ decided by `messageutil.SplitShardRoleOf`.
   transaction of the VChannel once it is appended, while it still holds the
   VChannel lock; a Commit holds the shared lock through its append, so no
   Commit of the VChannel is appended after the fence. A later body or Commit
-  of an ended transaction gets `STREAMING_CODE_SHARD_FENCED` (the redo
-  interceptor maps the missing session), and so does a BeginTxn on a fenced
-  VChannel, whose session is ended at once. The writer places the rows of
+  of an ended transaction gets `STREAMING_CODE_SHARD_FENCED` while TxnManager
+  retains its definite pre-commit failure (the redo interceptor maps
+  `TRANSACTION_EXPIRED`). A successful Commit retry returns its retained
+  original result. Missing outcome history stays `TRANSACTION_NOT_FOUND`
+  and never authorizes replay. A BeginTxn on a fenced VChannel also gets
+  `STREAMING_CODE_SHARD_FENCED` and its session is ended at once. The writer places the rows of
   the whole transaction on the new shards. The registration is
   kept, so ManualFlush, AlterCollection, SchemaChange and Flush are still
   admitted. A second copy of the same split is appended and changes nothing. A

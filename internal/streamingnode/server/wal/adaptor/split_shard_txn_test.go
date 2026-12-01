@@ -22,6 +22,7 @@ import (
 	"github.com/milvus-io/milvus/pkg/v3/streaming/util/message"
 	"github.com/milvus-io/milvus/pkg/v3/streaming/util/types"
 	"github.com/milvus-io/milvus/pkg/v3/streaming/walimpls/impls/walimplstest"
+	"github.com/milvus-io/milvus/pkg/v3/util/paramtable"
 )
 
 const (
@@ -34,8 +35,8 @@ const (
 // chain of a WAL (redo, lock, replicate, time tick, shard):
 //
 //   - a transaction committed before the fence keeps its time tick below it;
-//   - a transaction open at the fence cannot commit after it; a missing
-//     Commit outcome is terminal, while its later body may request rerouting;
+//   - a transaction open at the fence cannot commit after it; its retained
+//     definite abort permits rerouting, while missing history remains terminal;
 //   - a committed transaction retried after the fence is never replayable,
 //     including when a time tick already cleaned up its session;
 //   - a transaction cannot be begun on the source after the fence, and the
@@ -69,20 +70,20 @@ func TestSplitShardFenceEndsTheTransactionsOfTheSource(t *testing.T) {
 	commitResult, err := w.Append(ctx, splitTxnCommit(*committed))
 	require.NoError(t, err)
 
-	// Ordinary time tick GC also removes a committed session. Before the split,
-	// the Expired response proves this path really ran through the manager.
+	// Ordinary TimeTick GC removes the session but preserves its Commit result.
 	_, err = w.Append(ctx, message.NewTimeTickMessageBuilderV1().WithAllVChannel().
 		WithHeader(&message.TimeTickMessageHeader{}).WithBody(&message.TimeTickMsg{}).MustBuildMutable().
 		WithTimeTick(commitResult.TimeTick+1).WithLastConfirmed(commitResult.MessageID))
 	require.NoError(t, err)
-	_, err = w.Append(ctx, splitTxnCommit(*committed))
-	require.True(t, status.AsStreamingError(err).IsTxnExpired())
+	retried, err := w.Append(ctx, splitTxnCommit(*committed))
+	require.NoError(t, err)
+	require.Equal(t, commitResult, retried)
 
 	// This committed session is instead removed by the fence itself.
 	committedAtFence := beginSplitTxn(ctx, t, w)
 	_, err = w.Append(ctx, splitTxnDelete().WithTxnContext(*committedAtFence))
 	require.NoError(t, err)
-	_, err = w.Append(ctx, splitTxnCommit(*committedAtFence))
+	commitAtFenceResult, err := w.Append(ctx, splitTxnCommit(*committedAtFence))
 	require.NoError(t, err)
 
 	// Open at the fence: one body is in, the commit has not been sent.
@@ -95,9 +96,14 @@ func TestSplitShardFenceEndsTheTransactionsOfTheSource(t *testing.T) {
 	require.Greater(t, fence.TimeTick, commitResult.TimeTick)
 
 	// A retry after a durable Commit must never be placed on the targets.
-	for _, txn := range []*message.TxnContext{committed, committedAtFence} {
-		_, err = w.Append(ctx, splitTxnCommit(*txn))
-		requireSplitTxnCommitUnknown(t, err)
+	for i, txn := range []*message.TxnContext{committed, committedAtFence} {
+		retried, err := w.Append(ctx, splitTxnCommit(*txn))
+		require.NoError(t, err)
+		if i == 0 {
+			require.Equal(t, commitResult, retried)
+		} else {
+			require.Equal(t, commitAtFenceResult, retried)
+		}
 	}
 	// This WAL specifically interrupted the open transaction before Commit.
 	_, err = w.Append(ctx, splitTxnCommit(*open))
@@ -118,6 +124,16 @@ func TestSplitShardFenceEndsTheTransactionsOfTheSource(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, status.AsStreamingError(err).IsShardFenced())
 	require.True(t, status.AsStreamingError(err).IsTxnUnavilable())
+
+	// Once retained outcomes are unavailable, neither a committed nor an
+	// interrupted transaction may be replayed merely because its source split.
+	key := paramtable.Get().StreamingCfg.TxnTombstoneMaxCount.Key
+	paramtable.Get().Save(key, "0")
+	defer paramtable.Get().Reset(key)
+	for _, txn := range []*message.TxnContext{committed, committedAtFence, open} {
+		_, err = w.Append(ctx, splitTxnCommit(*txn))
+		requireSplitTxnCommitUnknown(t, err)
+	}
 }
 
 func splitTxnSchema() *schemapb.CollectionSchema {
@@ -180,7 +196,7 @@ func requireSplitTxnCommitUnknown(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
 	streamingErr := status.AsStreamingError(err)
-	require.Equal(t, streamingpb.StreamingCode_STREAMING_CODE_INVALID_TRANSACTION_STATE, streamingErr.Code)
+	require.Equal(t, streamingpb.StreamingCode_STREAMING_CODE_TRANSACTION_NOT_FOUND, streamingErr.Code)
 	require.True(t, streamingErr.IsUnrecoverable())
 	require.False(t, streamingErr.IsShardFenced())
 	require.False(t, streamingErr.IsTxnExpired())

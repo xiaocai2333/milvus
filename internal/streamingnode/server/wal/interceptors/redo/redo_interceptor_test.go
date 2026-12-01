@@ -15,7 +15,6 @@ import (
 	"github.com/milvus-io/milvus/internal/streamingnode/server/wal/recovery"
 	"github.com/milvus-io/milvus/internal/util/streamingutil/status"
 	"github.com/milvus-io/milvus/pkg/v3/proto/messagespb"
-	"github.com/milvus-io/milvus/pkg/v3/proto/streamingpb"
 	"github.com/milvus-io/milvus/pkg/v3/streaming/util/message"
 	"github.com/milvus-io/milvus/pkg/v3/streaming/util/types"
 	"github.com/milvus-io/milvus/pkg/v3/util/paramtable"
@@ -155,8 +154,8 @@ func TestRedoInterceptorReturnsShardFencedForASplitSource(t *testing.T) {
 	require.False(t, streamingErr.IsUnrecoverable())
 }
 
-// Only a body that expired before Commit may request rerouting. A missing
-// Commit outcome can also be a committed session removed by ordinary cleanup.
+// Expired means a definite pre-commit failure for bodies and commits. Missing
+// history can also mean a committed session removed by ordinary cleanup.
 func TestRedoInterceptorPreservesUnknownCommitOutcomeOnSplitSource(t *testing.T) {
 	paramtable.Init()
 	resource.InitForTest(t)
@@ -197,7 +196,7 @@ func TestRedoInterceptorPreservesUnknownCommitOutcomeOnSplitSource(t *testing.T)
 		WithBody(&msgpb.DeleteRequest{}).MustBuildMutable()
 
 	gone := func(context.Context, message.MutableMessage) (message.MessageID, error) {
-		return nil, status.NewTransactionExpired("txn 11 not found in manager")
+		return nil, status.NewTransactionExpired("txn 11 aborted before commit")
 	}
 	other := func(context.Context, message.MutableMessage) (message.MessageID, error) {
 		return nil, status.NewInvalidArgument("something else")
@@ -206,16 +205,14 @@ func TestRedoInterceptorPreservesUnknownCommitOutcomeOnSplitSource(t *testing.T)
 	for _, msg := range []message.MutableMessage{deleteBody, commit} {
 		_, err := fenced.DoAppend(context.Background(), msg, gone)
 		streamingErr := status.AsStreamingError(err)
-		if msg.MessageType() == message.MessageTypeCommitTxn {
-			require.Equal(t, streamingpb.StreamingCode_STREAMING_CODE_INVALID_TRANSACTION_STATE, streamingErr.Code)
-			require.Contains(t, streamingErr.Cause, "outcome is unknown")
-			require.True(t, streamingErr.IsUnrecoverable())
-			require.False(t, streamingErr.IsTxnExpired())
-		} else {
-			require.True(t, streamingErr.IsShardFenced())
-			require.False(t, streamingErr.IsUnrecoverable())
-		}
+		require.True(t, streamingErr.IsShardFenced())
+		require.False(t, streamingErr.IsUnrecoverable())
 		require.False(t, streamingErr.IsPartialUpdateRetryableCAS())
+		missing := status.NewTransactionNotFound(txnCtx.TxnID)
+		_, err = fenced.DoAppend(context.Background(), msg, func(context.Context, message.MutableMessage) (message.MessageID, error) {
+			return nil, missing
+		})
+		require.Same(t, missing, err, "missing history never authorizes rerouting")
 		invalid := status.NewInvalidTransactionState("commit", message.TxnStateInFlight, message.TxnStateCommitted)
 		_, err = fenced.DoAppend(context.Background(), msg, func(context.Context, message.MutableMessage) (message.MessageID, error) {
 			return nil, invalid

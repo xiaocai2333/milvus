@@ -417,7 +417,7 @@ func TestPartialUpdateRefusedOnOneShardAfterAnotherCommitted(t *testing.T) {
 	t.Run("a relative operation that committed nowhere", func(t *testing.T) {
 		task, _, _ := newTask(t)
 		task.req.FieldOps = []*schemapb.FieldPartialUpdateOp{{FieldName: "name", Op: schemapb.FieldPartialUpdateOp_ARRAY_APPEND}}
-		err := task.partialUpdateFenceRefusal(context.Background(), appendResponses(fencedErr(splitSource), fencedErr(splitSource)))
+		err := task.partialUpdateFenceRefusal(context.Background(), appendResponses(fencedErr(splitSource), fencedErr(splitSource)), newStreamingErrorTestMessages(splitSource, splitSource))
 		assert.ErrorIs(t, err, merr.ErrServiceUnavailable)
 		assert.True(t, merr.IsRetryableErr(err))
 	})

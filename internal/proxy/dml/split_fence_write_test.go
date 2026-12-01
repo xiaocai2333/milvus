@@ -864,9 +864,9 @@ func TestPartialUpdateRefusedByAFenceEvictsAndFailsRetriably(t *testing.T) {
 	assert.Len(t, wal.batches, 1, "a partial update is not re-routed")
 	assert.Equal(t, 1, f.evictions)
 
-	assert.NoError(t, task.partialUpdateFenceRefusal(context.Background(), appendResponses(nil)))
+	assert.NoError(t, task.partialUpdateFenceRefusal(context.Background(), appendResponses(nil), newStreamingErrorTestMessages(splitSource)))
 	cas := status.NewPartialUpdateRetryable("cas")
-	assert.Equal(t, cas, task.partialUpdateFenceRefusal(context.Background(), appendResponses(nil, cas)))
+	assert.Equal(t, cas, task.partialUpdateFenceRefusal(context.Background(), appendResponses(nil, cas), newStreamingErrorTestMessages(splitSource, splitSibling)))
 }
 
 func TestDeleteExecuteResendsTombstonesToTheTargetOwningTheirKey(t *testing.T) {

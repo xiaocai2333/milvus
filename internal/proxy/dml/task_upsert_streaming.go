@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/protobuf/proto"
 
@@ -249,7 +250,7 @@ func (ut *UpsertTask) appendUpsertAttempt(ctx context.Context, ez *message.Ciphe
 		// it keeps its own unwrapping and never retries refused rows.
 		if partialUpdate {
 			fence.observe(resp)
-			return false, ut.partialUpdateFenceRefusal(ctx, resp)
+			return false, ut.partialUpdateFenceRefusal(ctx, resp, messages)
 		}
 
 		err = fence.settle(resp, insertMsgs, insertOffsets, pendingInserts)
@@ -259,7 +260,7 @@ func (ut *UpsertTask) appendUpsertAttempt(ctx context.Context, ez *message.Ciphe
 			deleteResp.Responses = resp.Responses[len(insertMsgs):]
 		}
 		deleteErr := fence.settle(deleteResp, deleteMsgs, deleteOffsets, pendingDeletes)
-		if err == nil {
+		if err == nil || errors.Is(deleteErr, merr.ErrServiceWriteOutcomeUnknown) {
 			err = deleteErr
 		}
 		if err != nil {
@@ -298,7 +299,11 @@ func (ut *UpsertTask) appendUpsertAttempt(ctx context.Context, ez *message.Ciphe
 //   - as a partial update conflict, when a relative operation was committed on
 //     some vchannels and refused on others: applying it again there would
 //     apply it twice, which is what the CAS retry refuses to do as well.
-func (ut *UpsertTask) partialUpdateFenceRefusal(ctx context.Context, resp streaming.AppendResponses) error {
+func (ut *UpsertTask) partialUpdateFenceRefusal(ctx context.Context, resp streaming.AppendResponses, msgs []message.MutableMessage) error {
+	projected := unwrapStreamingMutationError(resp, msgs)
+	if errors.Is(projected, merr.ErrServiceWriteOutcomeUnknown) {
+		return projected
+	}
 	var refusal, otherFailure error
 	landed := false
 	for _, response := range resp.Responses {
@@ -314,7 +319,7 @@ func (ut *UpsertTask) partialUpdateFenceRefusal(ctx context.Context, resp stream
 		}
 	}
 	if refusal == nil {
-		return unwrapPartialUpdateAppendError(resp)
+		return projected
 	}
 	ut.GetMetaCache().RefreshCollectionByID(ctx, ut.collectionID)
 	if landed && !ut.canRetryPartialUpdateCASConflict() {
@@ -371,24 +376,6 @@ func (ut *UpsertTask) deletePrimaryKeys() *schemapb.IDs {
 		ut.upsertMsg.DeleteMsg.PrimaryKeys = ut.oldIDs
 	}
 	return ut.upsertMsg.DeleteMsg.PrimaryKeys
-}
-
-// unwrapPartialUpdateAppendError returns a CAS retry signal only when no
-// vchannel reported a failure with an unknown or non-CAS outcome.
-func unwrapPartialUpdateAppendError(resp streaming.AppendResponses) error {
-	var casErr error
-	for _, response := range resp.Responses {
-		if response.Error == nil {
-			continue
-		}
-		if !isPartialUpdateCASRetry(response.Error) {
-			return response.Error
-		}
-		if casErr == nil {
-			casErr = response.Error
-		}
-	}
-	return casErr
 }
 
 func (ut *UpsertTask) packInsertMessage(ctx context.Context, ez *message.CipherConfig, route *writeRoute, pending *pendingRows) ([]message.MutableMessage, [][]int, error) {
