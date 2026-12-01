@@ -6,6 +6,7 @@ import (
 
 	balancercache "github.com/milvus-io/milvus/internal/views/coord/balancer/cache"
 	"github.com/milvus-io/milvus/internal/views/qviews"
+	"github.com/milvus-io/milvus/pkg/v3/proto/viewpb"
 )
 
 // DefaultBalancePolicy computes placements against the cache and its pinned planning state.

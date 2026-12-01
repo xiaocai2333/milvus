@@ -613,15 +613,16 @@ func (r *ShardViewRegistry) PublishCollectionSchema(collectionID int64, version 
 // RequestCollectionRelease. The predicate may only read published snapshots.
 func (r *ShardViewRegistry) PublishCollectionSchemaIf(collectionID int64, version int32, current func() bool) {
 	r.servingMu.Lock()
-	defer r.servingMu.Unlock()
 	r.mu.Lock()
 	if current != nil && !current() {
 		r.mu.Unlock()
+		r.servingMu.Unlock()
 		return
 	}
 	if old, ok := r.publishedSchemas[collectionID]; ok && old >= version {
 		pending := r.publishingSchemas[collectionID]
 		r.mu.Unlock()
+		r.servingMu.Unlock()
 		if old == version && pending != nil {
 			<-pending
 		}
@@ -641,6 +642,9 @@ func (r *ShardViewRegistry) PublishCollectionSchemaIf(collectionID int64, versio
 		managers = append(managers, r.shards[id])
 	}
 	r.mu.Unlock()
+	// Serialize the schema fence with serving commits, but never hold the
+	// publication lock across manager callbacks or duplicate completion waits.
+	r.servingMu.Unlock()
 	for _, manager := range managers {
 		manager.PublishSchema(version)
 	}

@@ -2876,41 +2876,68 @@ func TestServerHandler_GetCollectionWaitsForApply(t *testing.T) {
 }
 
 func TestGenSnapshot_SummaryIndexesNeedNoManifestRead(t *testing.T) {
-	ctx := t.Context()
-	mt, dm, err := index.NewMemoryMetaWithIndex(t)
-	require.NoError(t, err)
-	require.NoError(t, dm.IndexMeta.UseSegmentSummaries(mt.MetaStore))
-	handler := &ServerHandler{s: &Server{ctx: ctx, meta: mt, domainMetas: domainMetas{indexMeta: dm.IndexMeta}}}
-	seedCollections(handler.s, &meta.CollectionInfo{ID: 1, Schema: meta.NewTestSchema(), Partitions: []int64{2}})
-	require.NoError(t, dm.IndexMeta.CreateIndex(ctx, &model.Index{CollectionID: 1, IndexID: 4, FieldID: 100, IndexName: "vector"}))
-	require.NoError(t, dm.IndexMeta.CreateIndex(ctx, &model.Index{CollectionID: 1, IndexID: 6, FieldID: 101, IndexName: "empty"}))
+	for _, split := range []bool{false, true} {
+		name := "ordinary"
+		if split {
+			name = "split"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			mt, dm, err := index.NewMemoryMetaWithIndex(t)
+			require.NoError(t, err)
+			require.NoError(t, dm.IndexMeta.UseSegmentSummaries(mt.MetaStore))
+			handler := &ServerHandler{s: &Server{ctx: ctx, meta: mt, domainMetas: domainMetas{indexMeta: dm.IndexMeta}}}
+			collection := &meta.CollectionInfo{ID: 1, Schema: meta.NewTestSchema(), Partitions: []int64{2}, VChannelNames: []string{"ch-1"}, ShardsNum: 1}
+			if split {
+				collection.VChannelNames = []string{"ch-1", "ch-2", "ch-3"}
+				collection.ShardsNum = 3
+				collection.Routing = routing.Routing{Modulus: 4, ShardBy: "hash(pk)", Shards: []routing.Shard{
+					{VChannel: "ch-1", Buckets: []uint64{0}}, {VChannel: "ch-2", Buckets: []uint64{1, 3}}, {VChannel: "ch-3", Buckets: []uint64{2}},
+				}}
+			}
+			seedCollections(handler.s, collection)
+			require.NoError(t, dm.IndexMeta.CreateIndex(ctx, &model.Index{CollectionID: 1, IndexID: 4, FieldID: 100, IndexName: "vector"}))
+			require.NoError(t, dm.IndexMeta.CreateIndex(ctx, &model.Index{CollectionID: 1, IndexID: 6, FieldID: 101, IndexName: "empty"}))
 
-	pinned := packed.MarshalManifestPath(t.TempDir(), 1)
-	require.NoError(t, mt.AddSegment(ctx, meta.NewSegmentInfo(&datapb.SegmentInfo{
-		ID: 3, CollectionID: 1, PartitionID: 2, InsertChannel: "ch-1", StorageVersion: storage.StorageV3,
-		State: commonpb.SegmentState_Flushed, ManifestPath: pinned, ManifestHasIndex: true, CommitTimestamp: 10,
-		IndexSummaries: []*datapb.SegmentIndexSummary{
-			{IndexId: 4, BuildId: 5, FieldId: 100, HasArtifact: true},
-			{IndexId: 6, BuildId: 7, FieldId: 101},
-			{IndexId: 8, BuildId: 9, FieldId: 102, HasArtifact: true},
-		},
-	})))
-	read := mockey.Mock(packed.GetManifestIndexInfosAsync).Return(nil, merr.ErrServiceUnavailable).Build()
-	defer read.UnPatch()
-	tasks := mockey.Mock((*index.IndexMeta).GetSegmentIndexTasks).Return(nil).Build()
-	defer tasks.UnPatch()
+			pinned := packed.MarshalManifestPath(t.TempDir(), 1)
+			require.NoError(t, mt.AddSegment(ctx, meta.NewSegmentInfo(&datapb.SegmentInfo{
+				ID: 3, CollectionID: 1, PartitionID: 2, InsertChannel: "ch-1", StorageVersion: storage.StorageV3,
+				State: commonpb.SegmentState_Flushed, ManifestPath: pinned, ManifestHasIndex: true, CommitTimestamp: 10,
+				IndexSummaries: []*datapb.SegmentIndexSummary{
+					{IndexId: 4, BuildId: 5, FieldId: 100, HasArtifact: true},
+					{IndexId: 6, BuildId: 7, FieldId: 101},
+					{IndexId: 8, BuildId: 9, FieldId: 102, HasArtifact: true},
+				},
+			})))
+			read := mockey.Mock(packed.GetManifestIndexInfosAsync).Return(nil, merr.ErrServiceUnavailable).Build()
+			defer read.UnPatch()
+			tasks := mockey.Mock((*index.IndexMeta).GetSegmentIndexTasks).Return(nil).Build()
+			defer tasks.UnPatch()
 
-	snapshot, err := handler.GenSnapshot(ctx, 1, []*msgpb.MsgPosition{{ChannelName: "ch-1", Timestamp: 20}})
-	require.NoError(t, err)
-	require.Zero(t, read.Times())
-	require.Zero(t, tasks.Times())
-	require.True(t, snapshot.IndexFilesFromManifest)
-	require.Equal(t, []int64{5}, snapshot.BuildIDs)
-	require.Len(t, snapshot.Segments, 1)
-	require.Equal(t, pinned, snapshot.Segments[0].GetManifestPath())
-	require.Len(t, snapshot.Segments[0].GetIndexFiles(), 1)
-	empty := snapshot.Segments[0].GetIndexFiles()[0]
-	require.EqualValues(t, 7, empty.GetBuildID())
-	require.Equal(t, "empty", empty.GetIndexName())
-	require.Empty(t, empty.GetIndexFilePaths())
+			positions := make([]*msgpb.MsgPosition, 0, len(collection.VChannelNames))
+			for _, channel := range collection.VChannelNames {
+				positions = append(positions, &msgpb.MsgPosition{ChannelName: channel, Timestamp: 20})
+			}
+			snapshot, err := handler.GenSnapshot(ctx, 1, positions)
+			require.NoError(t, err)
+			require.Zero(t, read.Times())
+			require.Zero(t, tasks.Times())
+			require.True(t, snapshot.IndexFilesFromManifest)
+			require.Equal(t, []int64{5}, snapshot.BuildIDs)
+			require.Len(t, snapshot.Segments, 1)
+			require.Equal(t, pinned, snapshot.Segments[0].GetManifestPath())
+			require.Len(t, snapshot.Segments[0].GetIndexFiles(), 1)
+			empty := snapshot.Segments[0].GetIndexFiles()[0]
+			require.EqualValues(t, 7, empty.GetBuildID())
+			require.Equal(t, "empty", empty.GetIndexName())
+			require.Empty(t, empty.GetIndexFilePaths())
+			if split {
+				require.EqualValues(t, 4, snapshot.Collection.GetRoutingModulus())
+				require.Equal(t, "hash(pk)", snapshot.Collection.GetShardBy())
+				require.EqualValues(t, 3, snapshot.Collection.GetNumShards())
+				require.Equal(t, collection.VChannelNames, snapshot.Collection.GetVirtualChannelNames())
+				require.Equal(t, []uint64{1, 3}, snapshot.Collection.GetShardInfos()[1].GetHashRouting().GetBuckets())
+			}
+		})
+	}
 }

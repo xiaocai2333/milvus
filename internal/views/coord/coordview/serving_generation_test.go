@@ -2,7 +2,9 @@ package coordview
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/bytedance/mockey"
 	"github.com/cockroachdb/errors"
@@ -199,6 +201,62 @@ func TestServingPublicationRequiresActiveLoadAndPublishedSchema(t *testing.T) {
 	_, err = reg.ResolveServingGeneration(t.Context(), desired, 10, nil)
 	require.Error(t, err)
 	require.Empty(t, catalog.saved)
+}
+
+func TestSchemaPublicationOrdersAgainstServingCommit(t *testing.T) {
+	reg := newTestRegistry(t, newMockCatalog(), newMockSyncer())
+	reg.servingCatalog = &generationTestCatalog{}
+	reg.PublishCollectionSchema(100, 1)
+	installGenerationView(reg, 1, "p_100v0", 1, nil)
+	desired := &viewpb.DataViewOfCollection{CollectionId: 100, ShardSetEpoch: 1, SchemaVersion: 1,
+		Shards: []*viewpb.DataViewOfShard{{Vchannel: "p_100v0"}}}
+	committing, allowCommit := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	allow := func() { once.Do(func() { close(allowCommit) }) }
+	defer allow()
+	save := mockey.Mock((*generationTestCatalog).SaveServingGeneration).To(func(_ *generationTestCatalog, ctx context.Context, generation *viewpb.ServingGeneration) error {
+		close(committing)
+		select {
+		case <-allowCommit:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}).Build()
+	defer save.UnPatch()
+	resolved := make(chan error, 1)
+	go func() {
+		_, err := reg.ResolveServingGeneration(t.Context(), desired, 10, []int64{1})
+		resolved <- err
+	}()
+	select {
+	case <-committing:
+	case <-time.After(time.Second):
+		t.Fatal("serving publication did not reach its durable commit")
+	}
+	started, published := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(started)
+		reg.PublishCollectionSchema(100, 2)
+		close(published)
+	}()
+	<-started
+	select {
+	case <-published:
+		t.Fatal("schema publication overtook a serving commit using the previous read schema")
+	case <-time.After(20 * time.Millisecond):
+	}
+	reg.mu.RLock()
+	version := reg.publishedSchemas[100]
+	reg.mu.RUnlock()
+	require.EqualValues(t, 1, version)
+	allow()
+	require.NoError(t, <-resolved)
+	<-published
+	require.EqualValues(t, 1, reg.serving[100].GetReadSchemaVersion())
+	require.EqualValues(t, 2, reg.publishedSchemas[100])
+	_, err := reg.ResolveServingGeneration(t.Context(), desired, 10, []int64{1})
+	require.Error(t, err, "a newer public schema must not return the old serving identity")
 }
 
 type servingRecoveryCatalog struct {

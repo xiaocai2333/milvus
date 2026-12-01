@@ -279,8 +279,4 @@ func TestLateSchemaPublicationCannotRepublishDroppedCollection(t *testing.T) {
 	require.Empty(t, registry.ServingCollectionIDs())
 	_, err = collections.GetCollectionInfo(id)
 	require.ErrorIs(t, err, merr.ErrCollectionNotFound)
-	for _, dropped := range registry.ServingCollectionIDs() {
-		require.NoError(t, registry.RemoveServingGeneration(ctx, dropped))
-	}
-	require.Empty(t, registry.ServingCollectionIDs())
 }

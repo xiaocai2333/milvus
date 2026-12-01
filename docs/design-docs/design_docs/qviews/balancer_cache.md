@@ -356,7 +356,10 @@ A complete DataView can remove a shard while the collection remains loaded.
 Before planning, the controller checks the durable serving publication's epoch,
 complete membership and lineage once for each affected collection with absent
 resident shards. Only a matching publication makes those concrete channel names
-eligible for the existing release action, with serving-lease preemption. Physical
+eligible for `RequestReleaseWithControl`, with serving-lease preemption. A removed
+channel does not require removal of its replica from the load configuration or a
+new schema metadata read. Ordinary replica retirement continues to use
+`RequestReplicaRetirement` with the current load and placement checks. Physical
 DataVersion and segment changes within the published identity do not delay release.
 Scoped events check only their dirty shard keys through the DataView's index;
 they do not enumerate unrelated resident shards. The periodic scan supplies all

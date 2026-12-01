@@ -74,7 +74,7 @@ QueryCoord 继续负责本集群 serving generation 的发布。Proxy 缓存该�
 
 若源拥有多个 residue，保持 M 不变并分配给两个目标。若只拥有一个 residue r，则将 M 翻倍，目标分别获得 r、r+M；其他 shard 的 residue 等价展开，不移动其主键归属。
 
-陈旧 proxy 写向 S 时得到 SHARD_FENCED，刷新路由后只重试确定未成功的行。事务 body 的 Expired 可在 split 源转换为 fence：producer 等待所有 body 成功后才发送 Commit，因此此时尚未提交。Commit 找不到 session 则不能推断零提交，split fence 和普通 TimeTick 清理都可能删除已提交 session；在 split 源返回终止的 INVALID_TRANSACTION_STATE（提交结果未知），保留原有 Invalid 状态，不投影为 fence、Expired 或 CAS 重试。此边界上确实被 abort 的 Commit 也可能明确失败，以避免相对更新重复应用。已有 idempotency 窗口及跨 fence 的重复写检测必须保留。
+陈旧 proxy 写向 S 时得到 SHARD_FENCED，刷新路由后只重试确定未成功的行。TxnManager 保留的确定未提交失败返回 TRANSACTION_EXPIRED；redo 仅在源已经 fenced 时将此结果转换成 SHARD_FENCED，允许整个事务重新路由。成功 Commit 重试返回保留的原结果。若 session 和结果记录均不存在，则返回 TRANSACTION_NOT_FOUND，Proxy 对外投影为 ErrServiceWriteOutcomeUnknown（code 13）：可能已经提交，不能自动重放。此结果优先于同批其他 shard 的 fence、schema 或 CAS 可重试错误。已有 INVALID_TRANSACTION_STATE 保留原状态，不转换为 fence。成功结果和确定失败记录都受现有缓存数量、寿命约束；恢复后证据缺失也不能推断未提交。
 
 ### 4.2 PChannel 放置与扩容
 
@@ -213,11 +213,13 @@ Search、Query、统计、表达式删除的读阶段、search requery 和 itera
 
 `fanOutShards` 为请求创建统一屏障，目标接受有效计划后先发布 `OnPlan` 以放行源规划，再到达屏障；源和普通兄弟分片也必须到达。Search、Query、内部流式归并、统计与两阶段搜索共用此入口。GetQueryPlan 的 lease 仍只保护已有生命周期，屏障不延长资源寿命。Phase 2 继续验证计划有效性，旧 view 被抢占、过期或节点恢复后按下一节处理。
 
+与 master 的自适应副本选择合并后，携带整请求规划屏障的 Search/Query 继续使用串行副本选择，暂不启用 latency_weighted 或 hedging，也不产生该路径的自适应反馈。范围包括 lineage 的源和目标、同请求的普通兄弟 shard，以及仅携带 epoch/load 身份的后续 generation。未携带屏障的普通请求保留 master 的自适应行为。原因是当前 hedge 在执行成功后才选赢家，不能让同一逻辑 shard 的多个尝试重复到达规划屏障，或在屏障打开后接受新计划。配置启用自适应时，legacy 入口仍按 master 选择 batch；本限制不新增配置开关。
+
 ### 8.3.2 流式输出与局部重试
 
 对 unary 请求，在向客户端返回前，Proxy 可以取消执行并清空本轮全部归并状态，再整请求重试。对流式请求，重试条件同时取决于客户端输出和内部 reducer 是否已消费不可撤回的结果。
 
-本轮对通过规划屏障的请求关闭执行阶段的 shard 局部重规划和首个流式接收前的局部 restart；错误返回整请求重试边界。batch/setup 由 queryclient 重试，内部流的接收失败由现有 Proxy 在关闭本轮流并清空归并状态后决定是否重试。重试保留失败 worker/replica 信息，身份失配才驱逐 serving 缓存，传输故障不驱逐有效拓扑。
+本轮对通过规划屏障的请求关闭执行阶段的 shard 局部重规划和首个流式接收前的局部 restart；错误返回整请求重试边界。Phase 1 尚未接受计划时，可以保留 master 的一次 overload 替补；Phase 2 的 overload 也必须直接返回，不能在屏障后换副本重新规划。是否整请求重试仍由现有错误分类决定，overload 不因此新增重试策略。batch/setup 由 queryclient 重试，内部流的接收失败由现有 Proxy 在关闭本轮流并清空归并状态后决定是否重试。重试保留失败 worker/replica 信息，身份失配才驱逐 serving 缓存，传输故障不驱逐有效拓扑。
 
 将来若开放同 shard 局部重试，需同时满足原 collection、加载身份、schema、epoch、B 和查询范围一致，目标副本仍可执行完整计划，失败 shard 的本轮输出可完整撤回或尚未进入不可回滚的归并。重试前取消并等待旧 shard 尝试退出，或以明确的尝试身份拒绝旧回调，再清空对应归并状态。仅有相同 epoch 和 B 无法证明重试安全。
 

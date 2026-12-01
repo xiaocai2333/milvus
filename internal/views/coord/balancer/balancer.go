@@ -315,14 +315,6 @@ func (b *DefaultBalancer) Reconcile(ctx context.Context) (retErr error) {
 			manager := b.viewRegistry.Get(id)
 			return reader.ConfigForShard(id) != nil && reader.DataViewForShard(id) == nil && manager != nil && manager.PublishedGenerationRecovery() != nil
 		})
-		// A suspended replica may shed serving capacity, but must retain the
-		// published schema's recovery base while a newer schema is pending.
-		// Otherwise resuming it can only plan the unmaterialized target. An
-		// explicit release/removal still tears down its complete obligation.
-		plan.Releases = slices.DeleteFunc(plan.Releases, func(id qviews.ShardID) bool {
-			cfg, manager := reader.ConfigForShard(id), b.viewRegistry.Get(id)
-			return cfg != nil && manager != nil && manager.PublishedRecovery(reader.targetSchemaVersion(cfg.CollectionID)) != nil
-		})
 	}
 	reconcilePlan.Observe(time.Since(planStartedAt), stage.Outcome(err))
 	applyStartedAt := time.Now()

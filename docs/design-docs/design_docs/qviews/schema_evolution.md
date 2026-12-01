@@ -209,6 +209,15 @@ ALTER side effects and cache invalidation. Replay detects already published
 metadata and finishes lifecycle/cache notification without repeating preparation
 for a retired schema. Non-schema ALTER paths retain their existing contract.
 
+`PublishCollectionSchemaIf` checks the active load and updates the public schema
+fence while holding the serving-publication lock followed by the registry lock.
+This serializes the fence change with `ResolveServingGeneration` through its
+serving-record commit. Both locks are released before notifying managers or
+waiting for a duplicate publication's completion. Collection release may remove
+the pending map entry while notification is in progress; the original publisher
+still owns and closes its completion channel. Completion removes the map entry
+only if it still names that publisher, preserving a later publication or reload.
+
 ### 4.3 LoadConfig and retained LoadInfo
 
 LoadConfig expresses the desired partition/field/index/replica set. Schema

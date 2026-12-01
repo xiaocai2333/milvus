@@ -20,6 +20,7 @@ import (
 	"github.com/milvus-io/milvus/internal/views/coord/coordview/syncer"
 	"github.com/milvus-io/milvus/internal/views/qviews"
 	"github.com/milvus-io/milvus/pkg/v3/proto/viewpb"
+	"github.com/milvus-io/milvus/pkg/v3/util/merr"
 )
 
 // A published generation survives independently of the individual managers.
@@ -378,4 +379,22 @@ func TestGAP04RemovalCheckUsesDirtyShardLookups(t *testing.T) {
 	require.Zero(t, visits, "absent dirty shards also use keyed lookup without enumerating resident peers")
 	require.Nil(t, p.ConfigForShard(source))
 	require.NotNil(t, p.ConfigForShard(target))
+}
+
+// Membership publication already proves that this source can retire. A failed
+// refresh for the collection's remaining shards must not keep its old manager.
+func TestGAP04RemovedSourceReleaseDoesNotNeedSchemaRefresh(t *testing.T) {
+	_, _, publication := removedShardViews()
+	registry, _, controller := removedShardFixture(t, publication, nil, nil, nil)
+	source := cacheShard(1, 10)
+	registry.Ensure(source)
+	var reads int
+	controller.schemaVersion = func(context.Context, int64) (int32, error) {
+		reads++
+		return 0, merr.ErrServiceNotReady
+	}
+	controller.Trigger()
+	require.ErrorIs(t, controller.Reconcile(t.Context()), merr.ErrServiceNotReady)
+	require.Equal(t, 1, reads, "remaining shards share the failed collection metadata read")
+	require.Nil(t, registry.Get(source), "proven removal does not depend on the next schema refresh")
 }
