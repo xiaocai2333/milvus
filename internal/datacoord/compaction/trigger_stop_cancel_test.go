@@ -19,6 +19,7 @@ package compaction
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -714,6 +715,69 @@ func TestCompactionTriggerManagerStopDuringInFlightManualTriggerAfterViewGenerat
 	}
 
 	require.Empty(t, inspector.snapshot())
+}
+
+func TestTriggerL0SegmentsCancellation(t *testing.T) {
+	for _, scenario := range []string{"already_stopped", "caller_canceled", "stop_during_planning", "stop_during_submission"} {
+		t.Run(scenario, func(t *testing.T) {
+			mt, im, collections := buildTestMetaWithCandidateGroups(t, 1, datapb.SegmentLevel_L0)
+			mt.Segments.GetSegment(5001).DmlPosition = &msgpb.MsgPosition{ChannelName: "ch-0", Timestamp: 50}
+			handler := newFuncHandler(t, func(_ context.Context, id UniqueID) (*meta.CollectionInfo, error) {
+				return collections[id], nil
+			})
+			var calls atomic.Int32
+			entered := make(chan struct{})
+			var once sync.Once
+			blockAt := int32(1)
+			if scenario == "stop_during_submission" {
+				blockAt = 2
+			}
+			mc := rootmocks.NewMixCoord(t)
+			mc.EXPECT().AllocID(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req *rootcoordpb.AllocIDRequest) (*rootcoordpb.AllocIDResponse, error) {
+				call := calls.Add(1)
+				if strings.HasPrefix(scenario, "stop_during_") && call == blockAt {
+					once.Do(func() { close(entered) })
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return &rootcoordpb.AllocIDResponse{Status: merr.Success(), ID: int64(9000 + call), Count: req.GetCount()}, nil
+			}).Maybe()
+			inspector := &recordingInspector{}
+			mgr := NewCompactionTriggerManager(allocator.NewRootCoordAllocator(mc), handler, inspector, mt, im, nil, nil, nil, index.NewTestVersionManager())
+			t.Cleanup(mgr.Stop)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			if scenario == "already_stopped" {
+				mgr.Stop()
+			} else if scenario == "caller_canceled" {
+				cancel()
+			}
+			done := make(chan error, 1)
+			go func() { done <- mgr.TriggerL0Segments(ctx, 1001, []int64{5001}) }()
+			if strings.HasPrefix(scenario, "stop_during_") {
+				select {
+				case <-entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("split L0 trigger did not reach allocation")
+				}
+				mgr.Stop()
+			}
+			select {
+			case err := <-done:
+				if scenario == "caller_canceled" {
+					require.ErrorIs(t, err, context.Canceled)
+				} else {
+					require.ErrorIs(t, err, merr.ErrServiceUnavailable)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("split L0 trigger did not stop with its manager")
+			}
+			if scenario == "already_stopped" || scenario == "caller_canceled" {
+				require.Zero(t, calls.Load())
+			}
+			require.Empty(t, inspector.snapshot())
+		})
+	}
 }
 
 func TestManualTriggerReturnsTriggerIDWhenEnqueuedBeforeStop(t *testing.T) {

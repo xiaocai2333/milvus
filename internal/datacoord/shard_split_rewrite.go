@@ -24,6 +24,8 @@ import (
 
 	"github.com/milvus-io/milvus-proto/go-api/v3/milvuspb"
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
+	"github.com/milvus-io/milvus/internal/datacoord/allocator"
+	"github.com/milvus-io/milvus/internal/datacoord/compaction"
 	"github.com/milvus-io/milvus/internal/datacoord/meta"
 	"github.com/milvus-io/milvus/internal/datacoord/split"
 	"github.com/milvus-io/milvus/internal/dataview"
@@ -116,7 +118,7 @@ func (s *Server) rewriteShardSplit(ctx context.Context, task *datapb.SplitShardT
 				maxSize = 512 * 1024 * 1024
 			}
 			outputCount := 2 * (segment.GetSegmentSize()/maxSize + 2)
-			begin, end, err := s.allocator.AllocN(outputCount)
+			begin, end, err := allocator.AllocNWithContext(ctx, s.allocator, outputCount)
 			if err != nil {
 				return err
 			}
@@ -125,7 +127,7 @@ func (s *Server) rewriteShardSplit(ctx context.Context, task *datapb.SplitShardT
 				CollectionID: task.GetCollectionId(), CollectionTtl: ttl.Nanoseconds(), PartitionID: segment.GetPartitionID(), Channel: task.GetSourceVchannel(), Schema: collection.Schema,
 				InputSegments: []int64{id}, TotalRows: segment.GetNumOfRows(), MaxSize: maxSize, PreAllocatedSegmentIDs: &datapb.IDRange{Begin: begin, End: end}, SplitRewrite: split.RewritePlan(task),
 			}
-			if err := s.compactionInspector.EnqueueCompaction(attempt); err != nil {
+			if err := compaction.EnqueueCompaction(ctx, s.compactionInspector, attempt); err != nil {
 				return err
 			}
 		}

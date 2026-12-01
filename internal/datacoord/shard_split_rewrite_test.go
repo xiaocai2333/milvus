@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/bytedance/mockey"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
@@ -175,6 +176,86 @@ func TestShardSplitRewriteCollectionTTL(t *testing.T) {
 			require.Equal(t, tc.wantTTL, queued.GetCollectionTtl())
 			require.Equal(t, []int64{10}, queued.GetInputSegments())
 			require.EqualValues(t, 100, queued.GetSplitRewrite().GetTtlCutoffTimetick())
+		})
+	}
+}
+
+type splitRewriteContextAllocator struct {
+	allocator.Allocator
+	legacyCalls int
+	batch       func(context.Context, int64) (int64, int64, error)
+}
+
+func (a *splitRewriteContextAllocator) AllocN(n int64) (int64, int64, error) {
+	a.legacyCalls++
+	return 2000, 2000 + n, nil
+}
+
+func (a *splitRewriteContextAllocator) AllocNWithContext(ctx context.Context, n int64) (int64, int64, error) {
+	return a.batch(ctx, n)
+}
+
+type splitRewriteContextInspector struct {
+	compaction.CompactionInspector
+	legacyCalls int
+	enqueue     func(context.Context, *datapb.CompactionTask) error
+}
+
+func (i *splitRewriteContextInspector) EnqueueCompaction(*datapb.CompactionTask) error {
+	i.legacyCalls++
+	return nil
+}
+
+func (i *splitRewriteContextInspector) EnqueueCompactionWithContext(ctx context.Context, task *datapb.CompactionTask) error {
+	return i.enqueue(ctx, task)
+}
+
+func TestShardSplitRewritePreservesCancellation(t *testing.T) {
+	for _, stage := range []string{"batch_allocation", "enqueue"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			mt, err := meta.NewMemoryMeta(t)
+			require.NoError(t, err)
+			mt.AddCollection(&meta.CollectionInfo{ID: 100})
+			require.NoError(t, mt.AddSegment(ctx, meta.NewSegmentInfo(&datapb.SegmentInfo{
+				ID: 10, CollectionID: 100, PartitionID: 1, InsertChannel: splitTestSource,
+				Level: datapb.SegmentLevel_L1, State: commonpb.SegmentState_Flushed, NumOfRows: 1,
+			})))
+			task := &datapb.SplitShardTask{
+				TaskId: 7, CollectionId: 100, SourceVchannel: splitTestSource,
+				State: datapb.SplitShardTaskState_SplitShardTaskResidualFlushed, SwitchTimeTick: 100, RoutingModulus: 2,
+				Targets: []*datapb.SplitShardTaskTarget{{Vchannel: splitTestTarget1, Residues: []uint64{0}}, {Vchannel: splitTestTarget2, Residues: []uint64{1}}},
+			}
+			base := allocator.NewMockAllocator(t)
+			base.EXPECT().AllocID(mock.Anything).Return(int64(1000), nil).Once()
+			batchCalls, enqueueCalls := 0, 0
+			alloc := &splitRewriteContextAllocator{Allocator: base, batch: func(got context.Context, n int64) (int64, int64, error) {
+				batchCalls++
+				require.Equal(t, ctx, got)
+				if stage == "batch_allocation" {
+					cancel()
+					return 0, 0, got.Err()
+				}
+				return 2000, 2000 + n, nil
+			}}
+			inspector := &splitRewriteContextInspector{enqueue: func(got context.Context, _ *datapb.CompactionTask) error {
+				enqueueCalls++
+				require.Equal(t, ctx, got)
+				cancel()
+				return got.Err()
+			}}
+			server := &Server{meta: mt, allocator: alloc, compactionInspector: inspector}
+			err = server.rewriteShardSplit(ctx, task)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, 1, batchCalls)
+			if stage == "enqueue" {
+				require.Equal(t, 1, enqueueCalls)
+			} else {
+				require.Zero(t, enqueueCalls)
+			}
+			require.Zero(t, alloc.legacyCalls)
+			require.Zero(t, inspector.legacyCalls)
 		})
 	}
 }

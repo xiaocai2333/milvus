@@ -58,6 +58,14 @@ func (root pagedValueRoot) pageKey(i int) string {
 }
 
 func (kc *Catalog) preparePagedValue(ctx context.Context, collectionID int64, version *viewpb.DataVersion, value []byte) (string, error) {
+	return encodePagedValue(collectionID, version, value, func(key, value string) error {
+		return kc.MetaKv.Save(ctx, key, value)
+	})
+}
+
+// encodePagedValue emits immutable pages through savePage. Composite Updates
+// stage them until validation finishes or include them in a conditional txn.
+func encodePagedValue(collectionID int64, version *viewpb.DataVersion, value []byte, savePage func(string, string) error) (string, error) {
 	if len(value) <= metadataPageBytes {
 		return string(value), nil
 	}
@@ -74,7 +82,7 @@ func (kc *Catalog) preparePagedValue(ctx context.Context, collectionID int64, ve
 	}
 	for i := 0; i < count; i++ {
 		end := min(len(value), (i+1)*metadataPageBytes)
-		if err := kc.MetaKv.Save(ctx, descriptor.pageKey(i), string(value[i*metadataPageBytes:end])); err != nil {
+		if err := savePage(descriptor.pageKey(i), string(value[i*metadataPageBytes:end])); err != nil {
 			return "", err
 		}
 	}
@@ -117,6 +125,12 @@ func (kc *Catalog) readPagedValue(ctx context.Context, value string) ([]byte, er
 // Never-split collections preserve their existing on-disk format. A durable
 // split epoch is the local capability boundary for later flush/manifest views.
 func (kc *Catalog) prepareDataView(ctx context.Context, view *viewpb.DataViewOfCollection) (key, value string, err error) {
+	return encodeDataView(view, func(key, value string) error {
+		return kc.MetaKv.Save(ctx, key, value)
+	})
+}
+
+func encodeDataView(view *viewpb.DataViewOfCollection, savePage func(string, string) error) (key, value string, err error) {
 	encoded, err := proto.Marshal(view)
 	if err != nil {
 		return "", "", err
@@ -128,6 +142,6 @@ func (kc *Catalog) prepareDataView(ctx context.Context, view *viewpb.DataViewOfC
 	}
 	// A directory boundary makes a range deletion of compact version 1
 	// disjoint from version 10. Page blobs stay outside the root scan.
-	value, err = kc.preparePagedValue(ctx, view.GetCollectionId(), version, encoded)
+	value, err = encodePagedValue(view.GetCollectionId(), version, encoded, savePage)
 	return key + "/root", value, err
 }

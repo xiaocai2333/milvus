@@ -541,7 +541,8 @@ type contextCompactionEnqueuer interface {
 	EnqueueCompactionWithContext(ctx context.Context, task *datapb.CompactionTask) error
 }
 
-func enqueueCompaction(ctx context.Context, inspector CompactionInspector, task *datapb.CompactionTask) error {
+// EnqueueCompaction preserves caller cancellation when the inspector supports it.
+func EnqueueCompaction(ctx context.Context, inspector CompactionInspector, task *datapb.CompactionTask) error {
 	if enqueuer, ok := inspector.(contextCompactionEnqueuer); ok {
 		return enqueuer.EnqueueCompactionWithContext(ctx, task)
 	}

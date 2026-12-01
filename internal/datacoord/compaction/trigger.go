@@ -574,7 +574,7 @@ func (t *compactionTrigger) handleSignal(signal *CompactionSignal) error {
 				MaxSegmentRows:         policy.PlanMaxSegmentRows(bucket.maxSize, expectedSize, maxRows),
 				PreAllocatedSegmentIDs: preAllocatedSegmentIDs,
 			}
-			err = enqueueCompaction(ctx, t.inspector, task)
+			err = EnqueueCompaction(ctx, t.inspector, task)
 			if err != nil {
 				log.Warn(ctx, "failed to execute compaction task",
 					mlog.Int64("planID", task.GetPlanID()),

@@ -313,15 +313,33 @@ func (m *CompactionTriggerManager) scheduleRequiredGroupSort(ctx context.Context
 // TriggerL0Segments drains the materialized L0s that block a fixed split
 // boundary, subject to ordinary growing-segment, reservation and queue limits.
 func (m *CompactionTriggerManager) TriggerL0Segments(ctx context.Context, collectionID int64, segmentIDs []int64) error {
+	lifecycleCtx := m.lifecycleCtx()
+	if lifecycleCtx.Err() != nil {
+		return merr.WrapErrServiceUnavailable("compaction trigger manager is stopped")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := contextutil.MergeContext(ctx, lifecycleCtx)
+	defer cancel()
+
 	selected := typeutil.NewSet(segmentIDs...)
 	views, _, err := m.l0Policy.TriggerOneCollection(ctx, collectionID, meta.SegmentFilterFunc(func(segment *meta.SegmentInfo) bool {
 		return selected.Contain(segment.GetID())
 	}))
 	if err != nil {
+		if lifecycleCtx.Err() != nil {
+			return merr.WrapErrServiceUnavailable("compaction trigger manager is stopped")
+		}
 		return err
 	}
-	m.notify(ctx, policy.TriggerTypeLevelZeroViewManual, views, true)
-	return nil
+	if m.notify(ctx, policy.TriggerTypeLevelZeroViewManual, views, true) {
+		return nil
+	}
+	if lifecycleCtx.Err() != nil {
+		return merr.WrapErrServiceUnavailable("compaction trigger manager is stopped")
+	}
+	return ctx.Err()
 }
 
 func (m *CompactionTriggerManager) ManualTrigger(ctx context.Context, req *milvuspb.ManualCompactionRequest) (UniqueID, error) {
@@ -570,7 +588,7 @@ func (m *CompactionTriggerManager) SubmitL0ViewToScheduler(ctx context.Context, 
 	if ctx.Err() != nil {
 		return
 	}
-	err = enqueueCompaction(ctx, m.inspector, task)
+	err = EnqueueCompaction(ctx, m.inspector, task)
 	if err != nil {
 		log.Warn(ctx, "Failed to execute compaction task",
 			mlog.Int64("triggerID", task.GetTriggerID()),
@@ -646,7 +664,7 @@ func (m *CompactionTriggerManager) SubmitClusteringViewToScheduler(ctx context.C
 	if ctx.Err() != nil {
 		return
 	}
-	err = enqueueCompaction(ctx, m.inspector, task)
+	err = EnqueueCompaction(ctx, m.inspector, task)
 	if err != nil {
 		log.Warn(ctx, "Failed to execute compaction task",
 			mlog.Int64("planID", task.GetPlanID()),
@@ -722,7 +740,7 @@ func (m *CompactionTriggerManager) SubmitSingleViewToScheduler(ctx context.Conte
 	if ctx.Err() != nil {
 		return
 	}
-	err = enqueueCompaction(ctx, m.inspector, task)
+	err = EnqueueCompaction(ctx, m.inspector, task)
 	if err != nil {
 		log.Warn(ctx, "Failed to execute compaction task",
 			mlog.Int64("triggerID", task.GetTriggerID()),
@@ -894,7 +912,7 @@ func (m *CompactionTriggerManager) SubmitForceMergeViewToScheduler(ctx context.C
 	if ctx.Err() != nil {
 		return
 	}
-	err = enqueueCompaction(ctx, m.inspector, task)
+	err = EnqueueCompaction(ctx, m.inspector, task)
 	if err != nil {
 		log.Warn(ctx, "Failed to enqueue task", mlog.Err(err))
 		return
@@ -968,7 +986,7 @@ func (m *CompactionTriggerManager) SubmitBumpSchemaVersionViewToScheduler(ctx co
 	if ctx.Err() != nil {
 		return
 	}
-	err = enqueueCompaction(ctx, m.inspector, task)
+	err = EnqueueCompaction(ctx, m.inspector, task)
 	if err != nil {
 		log.Warn(ctx, "Failed to execute compaction task",
 			mlog.Int64("triggerID", task.GetTriggerID()),

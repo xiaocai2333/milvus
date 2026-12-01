@@ -45,8 +45,10 @@ import (
 //
 // An action's Condition guards its own record (model.go applyCondition);
 // only model type values accept one. An Update with a condition commits in
-// one txn, and an unmet condition fails it with an error matching
-// predicates.ErrNotMet.
+// one txn, including DataView pages, and an unmet condition fails it with an
+// error matching predicates.ErrNotMet. An unconditional Update prepares
+// immutable DataView pages individually after validating every action; only
+// their small root joins the segment publication transaction.
 func (kc *Catalog) Update(ctx context.Context, actions ...metastore.UpdateAction) error {
 	_, revisioned := kc.MetaKv.(revisionLoader)
 	if containsAtomicDataView(actions) {
@@ -67,6 +69,21 @@ func (kc *Catalog) Update(ctx context.Context, actions ...metastore.UpdateAction
 		}
 	}
 	b := txn.New()
+	guarded := false
+	for _, action := range actions {
+		guarded = guarded || action.Cond.Kind != metastore.CondNone
+	}
+	var pages []struct{ key, value string }
+	savePage := func(key, value string) error {
+		if guarded {
+			// A failed condition must leave no writes, including page blobs.
+			b.Save(key, value)
+		} else {
+			// Validate every action before preparing any invisible page.
+			pages = append(pages, struct{ key, value string }{key, value})
+		}
+		return nil
+	}
 	for _, action := range actions {
 		// Values of registered model types and subtrees are generic
 		// (model.go); only the types not migrated yet keep a case below.
@@ -166,7 +183,7 @@ func (kc *Catalog) Update(ctx context.Context, actions ...metastore.UpdateAction
 			if e.DataView == nil || e.DataView.GetDataVersion() == nil {
 				return merr.WrapErrServiceInternalMsg("datacoord catalog: nil DataView or DataVersion in UpdateAction")
 			}
-			key, value, err := kc.prepareDataView(ctx, e.DataView)
+			key, value, err := encodeDataView(e.DataView, savePage)
 			if err != nil {
 				return err
 			}
@@ -212,6 +229,14 @@ func (kc *Catalog) Update(ctx context.Context, actions ...metastore.UpdateAction
 			}
 		default:
 			return merr.WrapErrServiceInternalMsg("datacoord catalog cannot apply entry %T", action.Entry)
+		}
+	}
+	// Unconditional publication keeps page writes individually bounded. Only
+	// the small root joins the segment transaction, including Atomic updates.
+	// Failed preparation leaves unreachable pages, never a visible partial view.
+	for _, page := range pages {
+		if err := kc.MetaKv.Save(ctx, page.key, page.value); err != nil {
+			return err
 		}
 	}
 	if containsSegmentIndexUpdate(actions) || containsAtomicDataView(actions) {
