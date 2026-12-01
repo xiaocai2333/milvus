@@ -146,7 +146,7 @@ func TestFailedLineageBufferIsReplacedWhileSegmentsStayLoaded(t *testing.T) {
 	scheduler := nodescheduler.New(2)
 	defer scheduler.Close()
 	// Segment 1000 cannot apply the entry at 110; segment 1001 can.
-	manager := qnview.NewSegmentResourceManager(t.Context(), scheduler, &lineageResourceLoader{failSegment: 1000, failTick: 110}, nil, lineageResourceMetadata{}, buffer, lineageResourceCollections{})
+	manager := qnview.NewSegmentResourceManager(t.Context(), scheduler, &lineageResourceLoader{failSegment: 1000, failTick: 110}, nil, lineageResourceMetadata{}, buffer, lineageResourceCollections{}, nil)
 	syncUp := func(pchannel, vchannel string, tick uint64) {
 		require.Eventually(t, func() bool { return streams.stream(pchannel) != nil }, 5*time.Second, time.Millisecond)
 		requireSubscriptionVChannels(t, streams.stream(pchannel), []string{vchannel})
