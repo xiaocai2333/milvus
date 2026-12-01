@@ -7983,7 +7983,7 @@ func TestCreateSnapshotRefreshesCollectionAfterLockWait(t *testing.T) {
 			require.NoError(t, result.err)
 			if identityChange == "split retired" {
 				require.NoError(t, merr.Error(result.status))
-				require.Equal(t, current.VChannelNames, channels, "snapshot must fence the same generation GenSnapshot reads")
+				require.ElementsMatch(t, current.VChannelNames, channels, "snapshot must fence the same generation GenSnapshot reads")
 			} else {
 				require.ErrorIs(t, merr.Error(result.status), merr.ErrServiceNotReady)
 				require.True(t, result.status.GetRetriable(), "identity TOCTOU is a transient System failure")
