@@ -193,10 +193,10 @@ func testAdaptiveBlockedPlan(t *testing.T, policy, topology, operation, blockedC
 		switch operation {
 		case "typed_search":
 			typed := &viewQueryClientImpl{shardClient: client.shardClient}
-			_, err = typed.searchAllShards(ctx, shards, search, nil, 0, newLegacySearchCollector())
+			_, err = typed.searchAllShards(ctx, shards, search, nil, 0, newLegacySearchCollector(), nil)
 		case "typed_query":
 			typed := &viewQueryClientImpl{shardClient: client.shardClient}
-			_, err = typed.queryAllShards(ctx, shards, query, nil, 0, newLegacyQueryCollector())
+			_, err = typed.queryAllShards(ctx, shards, query, nil, 0, newLegacyQueryCollector(), nil)
 		case "query", "query_stream_allowed":
 			_, err = client.Query(ctx, &LegacyQueryRequest{Req: query, AllowStreaming: operation == "query_stream_allowed"})
 		default:
