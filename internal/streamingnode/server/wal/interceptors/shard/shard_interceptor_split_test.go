@@ -43,6 +43,7 @@ import (
 	"github.com/milvus-io/milvus/pkg/v3/streaming/walimpls/impls/walimplstest"
 	"github.com/milvus-io/milvus/pkg/v3/util/paramtable"
 	"github.com/milvus-io/milvus/pkg/v3/util/syncutil"
+	"github.com/milvus-io/milvus/pkg/v3/util/tsoutil"
 )
 
 const (
@@ -531,6 +532,17 @@ func TestSplitShardFenceRefusesBeginTxn(t *testing.T) {
 		require.Empty(t, wal.appended)
 		_, err = txnManager.GetSessionOfTxn(id)
 		require.True(t, status.AsStreamingError(err).IsTxnExpired())
+
+		// The definite refusal is retained for the configured lifetime from
+		// the Begin's WAL timestamp, then becomes an unknown transaction.
+		lifetime := paramtable.Get().StreamingCfg.TxnTombstoneMaxLifetime.GetAsDurationByParse()
+		expiresAt := tsoutil.AddPhysicalDurationOnTs(msg.TimeTick(), lifetime)
+		txnManager.CleanupTxnUntil(expiresAt - 1)
+		_, err = txnManager.GetSessionOfTxn(id)
+		require.True(t, status.AsStreamingError(err).IsTxnExpired())
+		txnManager.CleanupTxnUntil(expiresAt)
+		_, err = txnManager.GetSessionOfTxn(id)
+		require.Equal(t, streamingpb.StreamingCode_STREAMING_CODE_TRANSACTION_NOT_FOUND, status.AsStreamingError(err).Code)
 
 		// Without a transaction manager the Begin is still refused.
 		interceptor.txnManager = nil

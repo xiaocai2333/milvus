@@ -162,7 +162,7 @@ func (impl *shardInterceptor) handleBeginTxn(ctx context.Context, msg message.Mu
 		return appendOp(ctx, msg)
 	}
 	if impl.txnManager != nil {
-		impl.txnManager.FailTxnAtVChannel(msg.VChannel())
+		impl.txnManager.FailTxnAtVChannel(msg.VChannel(), msg.TimeTick())
 	}
 	return nil, status.NewShardFenced(msg.VChannel())
 }
