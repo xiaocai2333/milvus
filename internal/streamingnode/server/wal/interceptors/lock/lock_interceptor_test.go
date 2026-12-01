@@ -486,7 +486,7 @@ func TestOnlyLocallyAbortedSplitCommitCanReroute(t *testing.T) {
 	committed.CommitDone()
 	fence := message.NewSplitShardMessageBuilderV2().WithVChannel(testVChannel).
 		WithHeader(&message.SplitShardMessageHeader{SourceVchannel: testVChannel}).
-		WithBody(&message.SplitShardMessageBody{}).MustBuildMutable()
+		WithBody(&message.SplitShardMessageBody{}).MustBuildMutable().WithTimeTick(4)
 	appendWith := func(err error) interceptors.Append {
 		return func(context.Context, message.MutableMessage) (message.MessageID, error) {
 			return walimplstest.NewTestMessageID(3), err
