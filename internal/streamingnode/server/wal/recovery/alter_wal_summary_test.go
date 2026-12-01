@@ -32,18 +32,7 @@ func TestAlterWALSummaryGatesPublishedCheckpoint(t *testing.T) {
 			t.Run(map[bool]string{false: "legacy/", true: "hot/"}[hot]+map[bool]string{false: "live", true: "startup_replay"}[replay], func(t *testing.T) {
 				resource.InitForTest(t)
 				ctx := context.Background()
-				rs := newTestRecoveryStorage(t, &utility.WALCheckpoint{
-					MessageID: walimplstest.NewTestMessageID(1), TimeTick: 10,
-				})
-				defer rs.metrics.Close()
-				rs.SetLogger(mlog.With())
-				store := walsummary.NewStore(storage.NewLocalChunkManager(objectstorage.RootPath(t.TempDir())), rs.channel.Name, 1)
-				summary := walsummary.NewManager(walsummary.ManagerConfig{
-					PChannel: rs.channel.Name, Term: 1, Store: store, FlushMaxBytes: 1 << 30,
-					Runtime: moduleapi.Runtime{Scheduler: rs.taskScheduler},
-				})
-				summary.InitLastAcked(10)
-				rs.summaryManager = summary
+				// Install worker-visible patches before creating scheduler goroutines.
 				// Isolate the Summary gate: all VChannel work is already complete.
 				observe := mockey.Mock((*vchannel.PChannelRecoveryManager).ObserveMessage).Return().Build()
 				defer observe.UnPatch()
@@ -57,8 +46,20 @@ func TestAlterWALSummaryGatesPublishedCheckpoint(t *testing.T) {
 					return origin(s, ctx, manifest)
 				}).Build()
 				defer write.UnPatch()
+				rs := newTestRecoveryStorage(t, &utility.WALCheckpoint{
+					MessageID: walimplstest.NewTestMessageID(1), TimeTick: 10,
+				})
+				defer rs.metrics.Close()
 				// Stop tasks before removing patches used by the scheduler workers.
 				defer rs.taskScheduler.Close()
+				rs.SetLogger(mlog.With())
+				store := walsummary.NewStore(storage.NewLocalChunkManager(objectstorage.RootPath(t.TempDir())), rs.channel.Name, 1)
+				summary := walsummary.NewManager(walsummary.ManagerConfig{
+					PChannel: rs.channel.Name, Term: 1, Store: store, FlushMaxBytes: 1 << 30,
+					Runtime: moduleapi.Runtime{Scheduler: rs.taskScheduler},
+				})
+				summary.InitLastAcked(10)
+				rs.summaryManager = summary
 				alter := message.NewAlterWALMessageBuilderV2().WithVChannel("").
 					WithHeader(&message.AlterWALMessageHeader{TargetWalName: commonpb.WALName_WoodPecker}).
 					WithBody(&message.AlterWALMessageBody{}).MustBuildMutable().WithTimeTick(30).
